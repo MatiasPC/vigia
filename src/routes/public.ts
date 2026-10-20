@@ -10,6 +10,9 @@ export function baseUrl(c: Context<AppEnv>): string {
 
 const interpolate = (text: string, base: string) => text.replaceAll("{{BASE_URL}}", base);
 
+/** The integration guide with the hub URL filled in; served by /integrate.md and the get_integration_guide MCP tool. */
+export const renderGuide = (base: string) => interpolate(INTEGRATE_MD, base);
+
 export const publicRoutes = new Hono<AppEnv>();
 
 publicRoutes.get("/", (c) =>
@@ -19,7 +22,7 @@ publicRoutes.get("/", (c) =>
 publicRoutes.get("/health", (c) => c.json({ status: "ok", service: "vigia", version: VERSION }));
 
 publicRoutes.get("/integrate.md", (c) =>
-  c.body(interpolate(INTEGRATE_MD, baseUrl(c)), 200, { "content-type": "text/markdown; charset=utf-8" }),
+  c.body(renderGuide(baseUrl(c)), 200, { "content-type": "text/markdown; charset=utf-8" }),
 );
 
 publicRoutes.get("/llms.txt", (c) =>

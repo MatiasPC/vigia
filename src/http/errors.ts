@@ -44,13 +44,13 @@ export function fromZod(err: z.ZodError, prefix = ""): ApiError {
   return new ApiError(422, "invalid_field", first.message, { field: first.field, issues });
 }
 
+export function errorBody(err: ApiError) {
+  return { error: { ...err.extra, code: err.code, message: err.message } };
+}
+
 export function handleError(err: Error, c: Context<AppEnv>): Response {
   if (err instanceof ApiError) {
-    return c.json(
-      { error: { ...err.extra, code: err.code, message: err.message } },
-      err.status as ContentfulStatusCode,
-      err.headers,
-    );
+    return c.json(errorBody(err), err.status as ContentfulStatusCode, err.headers);
   }
   console.error("internal_error", err);
   return c.json(
