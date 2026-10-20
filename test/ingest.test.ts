@@ -95,6 +95,17 @@ describe("event ingestion", () => {
     expect((await err(single)).field).toBe("occurred_at");
   });
 
+  it("treats null optional fields like absent ones", async () => {
+    const r = await ingest(tok, { ...ok, project: null, severity: null, stack: null, ref: null, environment: null, release: null, occurred_at: null, metadata: null });
+    expect(r.status).toBe(202);
+    const body = (await r.json()) as any;
+    expect(body.refs[0]).toMatch(/^[0-9a-f]{8}$/);
+    const row = await lastEvent();
+    expect(row).toMatchObject({ severity: "error", stack: null, environment: null, release: null, metadata: "{}" });
+    const got = (await (await agent(`/api/v1/events/${body.ids[0]}`)).json()) as any;
+    expect(got.release).toBeNull();
+  });
+
   it("normalizes Next route patterns in service/component instead of rejecting", async () => {
     const r = await ingest(tok, { ...ok, component: "render:/leads/[id]" });
     expect(r.status).toBe(202);
