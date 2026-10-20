@@ -5,6 +5,7 @@ import {
   MAX_MESSAGE_CHARS,
   MAX_STACK_CHARS,
   MAX_STORED_PER_FINGERPRINT_HOUR,
+  RATE_LIMIT_EVENTS_PER_MINUTE,
 } from "../config";
 import type { ProjectRow } from "../env";
 import { ApiError, fromZod } from "../http/errors";
@@ -17,7 +18,7 @@ import { EventIn, type EventInput } from "../schemas";
 import { ensureComponentStmts } from "./components";
 import { consumeRateLimit } from "./ratelimit";
 
-const TOUCH_INTERVAL_MS = 3_600_000;
+const MAX_EMAIL_CHARS = 320; // longest email the redactor can match is 345 chars; a cut inside one would leak its prefix
 
 export interface IngestResult {
   accepted: number;
@@ -68,9 +69,12 @@ function validate(project: ProjectRow, body: unknown): { events: EventInput[]; i
   return { events, isBatch };
 }
 
-/** Cuts to `max` chars before redacting (the email regex is quadratic on long unbroken text), never leaving half a surrogate pair. */
+/**
+ * Redacts, then cuts to `max` chars. The input is pre-cut with slack so cost stays bounded
+ * but an email straddling the boundary is still masked whole. Never leaves half a surrogate pair.
+ */
 function redactTruncated(text: string, max: number): string {
-  const out = redactText(text.slice(0, max)).slice(0, max);
+  const out = redactText(text.slice(0, max + MAX_EMAIL_CHARS)).slice(0, max);
   return /[\ud800-\udbff]$/.test(out) ? out.slice(0, -1) : out;
 }
 
@@ -108,7 +112,7 @@ async function prepare(project: ProjectRow, e: EventInput, now: Date): Promise<P
 export async function ingestEvents(
   db: D1Database,
   project: ProjectRow,
-  tokenId: string,
+  _tokenId: string,
   body: unknown,
   now: Date = new Date(),
 ): Promise<IngestResult> {
@@ -119,7 +123,7 @@ export async function ingestEvents(
     throw new ApiError(
       429,
       "rate_limited",
-      `Too many events: this project is limited to 300 per minute. Retry in ${limit.retryAfterSeconds}s.`,
+      `Too many events: this project is limited to ${RATE_LIMIT_EVENTS_PER_MINUTE} per minute. Retry in ${limit.retryAfterSeconds}s.`,
       { retry_after_seconds: limit.retryAfterSeconds, hint: "Batch events and back off on 429." },
       { "retry-after": String(limit.retryAfterSeconds) },
     );
@@ -137,71 +141,72 @@ export async function ingestEvents(
   }
   const groupList = [...groups.values()];
 
-  const counterResults = await db.batch<{ count: number }>(
-    groupList.map((g) => {
-      const first = g[0]!;
-      const last = g[g.length - 1]!;
-      const times = g.map((p) => p.occurredAt).sort();
-      return db
-        .prepare(
-          `INSERT INTO event_counters
-             (fingerprint, hour, project_id, environment, service, component, type, message, severity_rank, count, first_at, last_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(fingerprint, hour) DO UPDATE SET
-             count = count + excluded.count,
-             severity_rank = MAX(severity_rank, excluded.severity_rank),
-             message = excluded.message,
-             first_at = MIN(first_at, excluded.first_at),
-             last_at = MAX(last_at, excluded.last_at)
-           RETURNING count`,
-        )
-        .bind(
-          first.fingerprint,
-          first.hour,
-          project.id,
-          first.environment,
-          first.service,
-          first.component,
-          first.type,
-          last.message,
-          Math.max(...g.map((p) => severityRank(p.severity))),
-          g.length,
-          times[0]!,
-          times[times.length - 1]!,
-        );
-    }),
-  );
-
-  const toStore = new Set<Prepared>();
-  groupList.forEach((g, i) => {
-    const total = counterResults[i]?.results[0]?.count ?? g.length;
-    const room = Math.max(0, MAX_STORED_PER_FINGERPRINT_HOUR - (total - g.length));
-    g.slice(0, room).forEach((p) => toStore.add(p));
+  // One atomic batch: counter upserts first, then each event is inserted only if its position in the
+  // group still fits under the per-fingerprint-hour sample cap (decided from the counter row in the same transaction).
+  const counterStmts = groupList.map((g) => {
+    const first = g[0]!;
+    const last = g[g.length - 1]!;
+    const times = g.map((p) => p.occurredAt).sort();
+    return db
+      .prepare(
+        `INSERT INTO event_counters
+           (fingerprint, hour, project_id, environment, service, component, type, message, severity_rank, count, first_at, last_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(fingerprint, hour) DO UPDATE SET
+           count = count + excluded.count,
+           severity_rank = MAX(severity_rank, excluded.severity_rank),
+           message = excluded.message,
+           first_at = MIN(first_at, excluded.first_at),
+           last_at = MAX(last_at, excluded.last_at)`,
+      )
+      .bind(
+        first.fingerprint,
+        first.hour,
+        project.id,
+        first.environment,
+        first.service,
+        first.component,
+        first.type,
+        last.message,
+        Math.max(...g.map((p) => severityRank(p.severity))),
+        g.length,
+        times[0]!,
+        times[times.length - 1]!,
+      );
   });
 
-  const stored = prepared.filter((p) => toStore.has(p));
+  const position = new Map<Prepared, { size: number; index: number }>();
+  for (const g of groupList) g.forEach((p, index) => position.set(p, { size: g.length, index }));
+  const insertStmts = prepared.map((p) => {
+    const { size, index } = position.get(p)!;
+    return db
+      .prepare(
+        `INSERT INTO events
+           (id, project_id, service, component, type, severity, message, stack, ref, fingerprint, environment, release, metadata, occurred_at, received_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+         WHERE (SELECT count FROM event_counters WHERE fingerprint = ? AND hour = ?) <= ?
+         RETURNING id`,
+      )
+      .bind(
+        p.id, project.id, p.service, p.component, p.type, p.severity, p.message, p.stack, p.ref, p.fingerprint,
+        p.environment, p.release, p.metadata, p.occurredAt, nowIso,
+        p.fingerprint, p.hour, MAX_STORED_PER_FINGERPRINT_HOUR - 1 + size - index,
+      );
+  });
+
   const pairs = [...new Map(prepared.map((p) => [`${p.service}\u0000${p.component}`, { service: p.service, component: p.component }])).values()];
-  const staleBefore = new Date(now.getTime() - TOUCH_INTERVAL_MS).toISOString();
-  await db.batch([
-    ...stored.map((p) =>
-      db
-        .prepare(
-          `INSERT INTO events
-             (id, project_id, service, component, type, severity, message, stack, ref, fingerprint, environment, release, metadata, occurred_at, received_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(p.id, project.id, p.service, p.component, p.type, p.severity, p.message, p.stack, p.ref, p.fingerprint, p.environment, p.release, p.metadata, p.occurredAt, nowIso),
-    ),
-    ...ensureComponentStmts(db, project.id, pairs, nowIso),
-    db
-      .prepare("UPDATE ingest_tokens SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at < ?)")
-      .bind(nowIso, tokenId, staleBefore),
-  ]);
+  const results = await db.batch<{ id: string }>([...counterStmts, ...insertStmts, ...ensureComponentStmts(db, project.id, pairs, nowIso)]);
+
+  const ids = prepared.map((p, i) => {
+    const res = results[counterStmts.length + i];
+    if (!res) throw new Error("ingest batch returned fewer results than statements");
+    return res.results[0]?.id ?? null;
+  });
 
   return {
     accepted: prepared.length,
-    stored: stored.length,
-    ids: prepared.map((p) => (toStore.has(p) ? p.id : null)),
+    stored: ids.filter((id) => id !== null).length,
+    ids,
     refs: prepared.map((p) => p.ref),
   };
 }

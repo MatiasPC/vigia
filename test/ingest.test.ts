@@ -1,5 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
+import { RATE_LIMIT_EVENTS_PER_MINUTE } from "../src/config";
+import { consumeRateLimit } from "../src/services/ratelimit";
 import { AGENT_TOKEN, api, resetDb } from "./helpers";
 
 const agent = (path: string, method = "GET", body?: unknown) => api(path, { method, token: AGENT_TOKEN, body });
@@ -131,7 +133,7 @@ describe("event ingestion", () => {
       ...ok,
       message: "failed for juan@example.com",
       stack: "Error at user maria@example.com in node_modules/@supabase/x.js",
-      metadata: { wa_id: "5491155551234", ctx: { phone: "+54 9 11 5555 1234" } },
+      metadata: { wa_id: "5491155551234", ctx: { phone: "+54 9 11 5555 1234" }, note: { text: "x", note: "call 5491155551234" } },
     });
     const row = await lastEvent();
     expect(row.message).toContain("[email]");
@@ -139,7 +141,8 @@ describe("event ingestion", () => {
     expect(row.stack).toContain("node_modules/@supabase/x.js");
     const meta = JSON.parse(row.metadata);
     expect(meta.wa_id).toBe("[redacted]");
-    expect(meta.ctx).not.toMatch(/\d{6,}/);
+    expect(meta.ctx).toBe('{"phone":"[redacted]"}');
+    expect(meta.note).toBe('{"text":"[redacted]","note":"call [num]"}');
   });
 
   it("replaces skewed occurred_at with received_at", async () => {
@@ -175,15 +178,76 @@ describe("event ingestion", () => {
     expect(c).toMatchObject({ severity_rank: 4, count: 22 });
   });
 
-  it("rate limits past 300 events per minute with Retry-After", async () => {
-    for (let i = 0; i < 6; i++) expect((await ingest(tok, batchOf50(String(i)))).status).toBe(202);
-    const r = await ingest(tok, ok);
-    expect(r.status).toBe(429);
-    const retry = Number(r.headers.get("retry-after"));
-    expect(retry).toBeGreaterThan(0);
-    const e = await err(r);
-    expect(e.code).toBe("rate_limited");
-    expect(e.retry_after_seconds).toBe(retry);
+  it("answers 429 with Retry-After once the minute budget is spent", async () => {
+    const project = await env.DB.prepare("SELECT id FROM projects").first<{ id: string }>();
+    // Burn the whole budget for the current minute (retry once if the clock rolls over between steps).
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await consumeRateLimit(env.DB, project!.id, RATE_LIMIT_EVENTS_PER_MINUTE, new Date());
+      const r = await ingest(tok, ok);
+      if (r.status !== 429) continue;
+      const retry = Number(r.headers.get("retry-after"));
+      expect(retry).toBeGreaterThan(0);
+      const e = await err(r);
+      expect(e.code).toBe("rate_limited");
+      expect(e.retry_after_seconds).toBe(retry);
+      expect(e.message).toContain(String(RATE_LIMIT_EVENTS_PER_MINUTE));
+      expect(await count("events")).toBe(0);
+      return;
+    }
+    throw new Error("never saw a 429");
+  });
+
+  it("consumeRateLimit: 300 ok, 301 not, new minute resets, old rows pruned", async () => {
+    const t = new Date("2026-10-20T16:09:30.000Z");
+    expect(await consumeRateLimit(env.DB, "p1", 300, t)).toEqual({ ok: true, retryAfterSeconds: 30 });
+    const over = await consumeRateLimit(env.DB, "p1", 1, t);
+    expect(over.ok).toBe(false);
+    expect(over.retryAfterSeconds).toBeGreaterThan(0);
+    expect((await consumeRateLimit(env.DB, "p2", 1, t)).ok).toBe(true);
+    const next = new Date("2026-10-20T16:10:00.000Z");
+    expect((await consumeRateLimit(env.DB, "p1", 300, next)).ok).toBe(true);
+    const later = new Date("2026-10-20T16:25:00.000Z");
+    expect((await consumeRateLimit(env.DB, "p1", 5, later)).ok).toBe(true);
+    const rows = await env.DB.prepare("SELECT minute FROM rate_limits WHERE project_id = 'p1' ORDER BY minute").all<{ minute: string }>();
+    expect(rows.results.map((r) => r.minute)).toEqual(["2026-10-20T16:25"]);
+  });
+
+  it("does not leak a partial email cut by the message limit", async () => {
+    await ingest(tok, { ...ok, message: "a".repeat(1004) + " juan.perez@example.com done" });
+    const msg = (await lastEvent()).message as string;
+    expect(msg).not.toContain("@example");
+    expect(msg).not.toContain("juan.perez");
+    expect([...msg].length).toBeLessThanOrEqual(1024);
+  });
+
+  it("handles a 200 KB metadata value quickly and stores at most 300 chars", async () => {
+    const started = Date.now();
+    const r = await ingest(tok, { ...ok, metadata: { blob: "2000-01-01 ".repeat(18_000), nested: { deep: "x@y ".repeat(10_000) } } });
+    expect(r.status).toBe(202);
+    expect(Date.now() - started).toBeLessThan(1000);
+    const meta = JSON.parse((await lastEvent()).metadata);
+    expect(meta.blob.length).toBeLessThanOrEqual(300);
+  });
+
+  it("samples per fingerprint-hour atomically across a mixed batch", async () => {
+    const hourH = new Date(Date.now() - 1000).toISOString();
+    const prevHour = new Date(Date.parse(hourH) - 3_600_000).toISOString();
+    const A = { ...ok, message: "alpha failure", occurred_at: hourH };
+    const B = { ...ok, message: "beta failure", occurred_at: hourH };
+    expect((await ingest(tok, Array.from({ length: 15 }, () => A))).status).toBe(202);
+    const body = [A, A, B, A, A, { ...A, occurred_at: prevHour }, A, A, B, A];
+    const r = (await (await ingest(tok, body)).json()) as any;
+    const isStored = r.ids.map((x: string | null) => x !== null);
+    // A@H: 7 events at input indexes 0,1,3,4,6,7,9 -> only the first 5 fit (15 already counted)
+    expect(isStored).toEqual([true, true, true, true, true, true, true, false, true, false]);
+    expect(r.stored).toBe(8);
+    const rows = await env.DB.prepare("SELECT message, substr(occurred_at,1,13) h, COUNT(*) n FROM events GROUP BY message, h").all<any>();
+    const byKey = Object.fromEntries(rows.results.map((x) => [`${x.message}|${x.h}`, x.n]));
+    expect(byKey[`alpha failure|${hourH.slice(0, 13)}`]).toBe(20);
+    expect(byKey[`beta failure|${hourH.slice(0, 13)}`]).toBe(2);
+    expect(byKey[`alpha failure|${prevHour.slice(0, 13)}`]).toBe(1);
+    const c = await env.DB.prepare("SELECT SUM(count) n FROM event_counters").first<{ n: number }>();
+    expect(c!.n).toBe(25);
   });
 
   it("separates environments into different fingerprints", async () => {
