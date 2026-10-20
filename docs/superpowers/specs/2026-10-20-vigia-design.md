@@ -126,7 +126,7 @@ Base: el modelo sugerido en el pedido original. Lo marcado ➕ es agregado mío.
 - **monitor_results**: id, monitor_id, status, latency_ms, details (texto o json truncado), checked_at.
   - En heartbeats se guarda solo cuando cambia el estado (**[Mi decisión]**: evita una escritura por ping).
 - **feedback_items**: id, project_id, title, description, raw_message ➕, type (`bug` | `change` | `improvement` | `feature`), urgency (`low` | `medium` | `high` | `critical`), status, source (`whatsapp` | `email` | `meeting` | `agent` | `other`), reporter ➕, service, component, external_ref ➕, created_at, updated_at, closed_at.
-  - `raw_message`: el mensaje original del cliente, pegado tal cual.
+  - `raw_message`: el mensaje original del cliente, **redactado** (ver "Privacidad del feedback" en 8.2). No va tal cual.
   - `reporter`: quién lo pidió del lado del cliente (ej. "admin ADP").
   - `external_ref`: commit, PR o rama.
   - **status** ➕ (**[Mi decisión]**): `new` → `in_progress` → `waiting_client` → `done` | `discarded`.
@@ -171,6 +171,12 @@ Todo es JSON y está versionado bajo `/api/v1`.
 - `GET /api/v1/feedback?project=&status=&urgency=&type=`. Orden por defecto: urgencia descendente, después antigüedad.
 - `POST /api/v1/feedback`, `PATCH /api/v1/feedback/:id` (status, urgency, type, service, component, external_ref…) y `POST /api/v1/feedback/:id/notes`.
 - **Un cambio de status crea automáticamente una nota `status_change`.**
+- `DELETE /api/v1/feedback/:id` borra el ítem y sus notas (purga).
+- **Privacidad del feedback [Mi decisión]:** los mensajes de clientes traen datos de sus usuarios finales (pacientes, socios). Por eso:
+  - **El agente de código redacta antes de escribir:** reemplaza nombres de pacientes o socios, DNI, teléfonos, mails y detalles clínicos por marcadores (`[paciente]`, `[dni]`…). Se conserva lo que hace falta para entender el pedido.
+  - **Los nombres del staff del cliente se pueden guardar** (`reporter`, ej. "Romina, admin ADP"): son contactos de trabajo de Matías, no datos de usuarios finales.
+  - **El hub aplica la misma red de seguridad que en eventos** (emails y secuencias largas de dígitos) a title, description, raw_message y notas.
+  - **El digest no incluye `raw_message` ni notas completas** (solo `last_note`), porque puede terminar en un LLM de terceros.
 
 ### 8.3 Resumen para el agente diario (token de agente) — prioridad 3
 
@@ -264,7 +270,11 @@ CRUD en `/api/v1/monitors`, más `POST /api/v1/monitors/:id/check` (correr ahora
 1. **Qué tiene que lograr y la definición de terminado** (el paso 10).
 2. **Qué necesita:** URL del hub y token de agente, por MCP o por la variable `VIGIA_AGENT_TOKEN`. Si faltan, que le pida a Matías **exactamente eso** y nada más.
 3. **Explorar el código y armar el catálogo service/component:** service = capa (`web`, `api`, `bot`, `email`, `cron`, `edge`…); component = parte concreta, con descripción de una línea y paths. Crear el proyecto (slug, nombre, url, repo) y registrar el catálogo.
-4. **Guardar el token de ingesta** en el env local (`VIGIA_URL`, `VIGIA_INGEST_TOKEN`; solo servidor, nunca `NEXT_PUBLIC_`). Si el CLI de Vercel está disponible y linkeado, cargarlo también en Production y Preview. Si no, imprimir el comando exacto para Matías. **Es el único paso manual que puede quedar.**
+4. **Guardar el token de ingesta** en el env local (`VIGIA_URL`, `VIGIA_INGEST_TOKEN`; solo servidor, nunca `NEXT_PUBLIC_`).
+   - **Todo lo local lo hace el agente solo.**
+   - **Lo de producción lo prepara, pero no lo ejecuta por su cuenta [Mi decisión]:** variables en Vercel (`vercel env add`), secretos de Supabase para Edge Functions (`supabase secrets set`), `supabase functions deploy`, migraciones. Arma los comandos exactos, se los muestra a Matías y los corre recién cuando Matías da el OK en esa sesión (si el CLI está logueado). Si no, Matías los copia.
+   - **Por qué:** son cambios en producción de clientes, y las reglas de ambos repos piden cuidado con prod.
+   - **Lo único que le queda a Matías es dar ese OK.**
 5. **Copiar el reporter** desde `GET /snippets/reporter.ts`:
    - Sin dependencias, solo `fetch`. Corre en Node, Edge y Deno.
    - Nunca tira excepción y no bloquea: en Next 15+ usa `after()`, en Next 14 `waitUntil` o `await` con timeout de 2 s.
@@ -282,13 +292,17 @@ CRUD en `/api/v1/monitors`, más `POST /api/v1/monitors/:id/check` (correr ahora
    - **Para `pg_cron`: preferir exponer el estado de los jobs en `/api/health`** (como hizo adp con `health_cron_status()`) antes que pings por `pg_net`.
 8. **Privacidad:** nada de datos personales ni contenido de mensajes en eventos.
 9. **Dejar un bloque `## Vigía` en el `CLAUDE.md` / `AGENTS.md` del proyecto:** slug, catálogo resumido, cómo reportar desde código nuevo y **las reglas de feedback** (9.3). Así cualquier sesión futura lo sabe sin volver a leer la guía.
-10. **Verificar:** mandar un evento de prueba, consultarlo por la API, confirmar que llegó con service/component correctos y reportarle a Matías qué quedó y qué falta.
+10. **Verificar a través del reporter de la propia app**, no con un atajo:
+    - Levantar la app en dev y provocar un error real de prueba (ej. una ruta o un script de prueba que llame a `reportEvent`).
+    - Consultarlo por la API y confirmar que llegó con service/component correctos.
+    - `send_test_event` solo sirve para chequear la conexión con el hub y no cuenta como verificación.
+    - Al final, reportarle a Matías qué quedó y qué falta, incluidos los comandos de producción pendientes.
 
 **También en el repo:** una skill para Claude Code (`skills/vigia/SKILL.md`), fina, que apunta a la guía servida y repite las reglas de feedback. **[Mi decisión]**: la fuente de verdad es la guía servida, y la skill no duplica contenido.
 
 ### 9.3 Reglas de feedback para el agente de código (manual-asistido)
 
-- **Matías pega un mensaje de cliente** → el agente crea el ítem: título, descripción entendida, `raw_message`, type, urgency, y service/component **inferidos del código**. Le muestra a Matías lo que creó en una línea.
+- **Matías pega un mensaje de cliente** → el agente crea el ítem: título, descripción entendida, `raw_message` **redactado** (8.2), type, urgency, y service/component **inferidos del código**. Le muestra a Matías lo que creó en una línea.
 - **Matías repregunta al cliente** → nota `question`. **El cliente contesta** → nota `answer`.
 - **Arranca el trabajo** → `in_progress`. **Bloqueado esperando al cliente** → `waiting_client`. **Entregado** → `done` con `external_ref` (commit o PR).
 - **Herramientas MCP:** `create_feedback`, `update_feedback`, `add_feedback_note`, `list_feedback`.
@@ -317,7 +331,7 @@ Cada fase se cierra con tests verdes y curl de ejemplo en el README.
 
 | Fase | Entrega | Aceptación |
 |---|---|---|
-| **1. Ingesta + integración** | Hub base (projects, tokens, components, events, counters, consultas de eventos), `integrate.md`, `llms.txt`, `openapi.json`, `/snippets/reporter.ts`, MCP con las tools de proyectos y eventos. adp conectado: renombrar `HUB_*` → `VIGIA_URL` / `VIGIA_INGEST_TOKEN` en la rama F4.2 y sacar `HUB_PROJECT_SLUG`, porque el proyecto sale del token. | (a) Desde adp local, un error real llega con service/component y se consulta por API. (b) **Prueba de integración:** sesión nueva de Claude Code en turnos-medicos, un solo mensaje "Integrá Vigía…", y el evento de prueba llega. Lo único manual permitido es la variable en Vercel si no hay CLI. |
+| **1. Ingesta + integración** | Hub base (projects, tokens, components, events, counters, consultas de eventos), `integrate.md`, `llms.txt`, `openapi.json`, `/snippets/reporter.ts`, MCP con las tools de proyectos y eventos. adp conectado: renombrar `HUB_*` → `VIGIA_URL` / `VIGIA_INGEST_TOKEN` en la rama F4.2 y sacar `HUB_PROJECT_SLUG`, porque el proyecto sale del token. | (0) Hub desplegado en la cuenta Cloudflare de Matías (requiere un `wrangler login` suyo, una vez). (a) Desde adp local, un error real llega al hub desplegado con service/component y se consulta por API. (b) **Prueba de integración:** sesión nueva de Claude Code en turnos-medicos, un solo mensaje "Integrá Vigía…", y un error real provocado en dev (app y, si se puede, Edge Functions con `supabase functions serve`) llega por el reporter de la app. Los pasos de producción quedan listos y se corren con el OK de Matías. |
 | **2. Feedback** | Modelo, API, notas, tools MCP, reglas en la guía y en el bloque `## Vigía`. | Pegar un mensaje de cliente real en una sesión de adp crea el ítem con type, urgency y service/component correctos. Las notas y los cambios de estado quedan registrados durante el trabajo. |
 | **3. Resumen** | `GET /digest` en JSON y md, correlaciones, prompt diario y script de referencia. | Con datos reales de adp y turnos-medicos, el prompt produce un informe del estilo de la sección 1 sin repreguntar lo básico. |
 | **4. Monitores** | `http_check`, `status_page`, `heartbeat`, Cron Trigger y retención. | `/api/health` de adp y la status page de Supabase visibles con su estado en el digest. Un heartbeat que deja de llegar pasa a `down`. |
