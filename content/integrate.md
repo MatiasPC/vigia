@@ -114,8 +114,8 @@ mkdir -p lib/vigia && curl -fsSL {{BASE_URL}}/snippets/reporter.ts -o lib/vigia/
 | Export | Use |
 | --- | --- |
 | `configureVigia({ url, token, environment, release, waitUntil, timeoutMs, log })` | Optional config. Unset fields fall back to `VIGIA_URL`, `VIGIA_INGEST_TOKEN`, `VIGIA_ENVIRONMENT` / `VERCEL_ENV` / `NODE_ENV`, `VIGIA_RELEASE` / `VERCEL_GIT_COMMIT_SHA`. |
-| `reportError(error, { service, component, severity?, metadata? }): string` | Reports an error and returns a short `ref` (8 hex chars) you can show to a user. Reporting the same error object twice returns the same `ref`. |
-| `reportEvent({ service, component, message, type?, severity?, metadata? }): string` | For things that are not exceptions (e.g. a webhook rejected, a job found nothing). |
+| `reportError(error, { service, component, severity?, metadata?, ref? }): string` | Reports an error and returns a short `ref` (8 hex chars) you can show to a user. Pass `ref` (1-64 chars of `A-Z a-z 0-9 _ -`) to reuse an id your own error helper already made; it becomes the event's `ref` and the return value, and anything else is ignored. Reporting the same error object twice returns the same `ref`. |
+| `reportEvent({ service, component, message, type?, severity?, metadata?, ref? }): string` | For things that are not exceptions (e.g. a webhook rejected, a job found nothing). |
 | `await flushVigia()` | Resolves when in-flight sends finish (bounded by the timeout). |
 
 `severity` is `info`, `warning`, `error` (default) or `critical`. Use **`critical` only when the product is down for users or an integration credential is dead** (expired token, revoked API key, `401`/`403` from a provider the app depends on). A single failed request is `error`; something degraded but working is `warning`.
@@ -126,7 +126,7 @@ Next to the reporter, create one project wrapper that holds the project's conven
 
 Only **unexpected** errors are reported. Expected errors are the app working as designed, and reporting them drowns the real ones.
 
-- **Expected, do not report:** validation errors (zod/yup/form validation), permission/auth denials (RLS, `42501`, "not allowed"), business-rule errors the code throws on purpose (a plain `new Error("The slot is already taken")` in code whose message the user reads, domain error classes), duplicate / constraint violations (Postgres `23xxx`), "no row found" from `.single()` (`PGRST116`), and a provider's normal "no" (e.g. "this number has no WhatsApp").
+- **Expected, do not report:** validation errors (zod/yup/form validation), permission/auth denials (RLS, `42501`, "not allowed"), business-rule errors the code throws on purpose (a plain `new Error("The slot is already taken")` in code whose message the user reads, domain error classes), duplicate / constraint violations (Postgres `23502`, `23503`, `23505`, `23514`, `23P01`), "no row found" from `.single()` (`PGRST116`), and a provider's normal "no" (e.g. "this number has no WhatsApp").
 - **Unexpected, report:** failures of integrations (a plain `throw new Error("token " + res.status)` for a provider response counts here: make it an `IntegrationError`, see the classifier below), native errors (`TypeError`, `RangeError`, `ReferenceError`, `SyntaxError`: always bugs), network failures (`fetch failed`), timeouts and aborts, errors from third-party integrations (Meta, Stripe, Brevo, Supabase Auth being down), infrastructure database errors (connection, timeout, deadlock, syntax, missing column), and anything that is not an `Error` at all.
 
 This is the pattern used by the reference implementation (its `lib/observability/errores.ts`); the classifier in step 6 inlines it so you do not need that repo.
@@ -140,7 +140,7 @@ Pick the recipe(s) that match the stack. Detect it from `package.json` (`next` v
 **Look for existing error handling first, and keep it.** Search for a central error helper (`logError`, `captureException`, `handleError`...), an `instrumentation.ts`, `error.tsx` files, and another tracker (Sentry, Bugsnag, a log drain). The rules:
 
 - **Keep** the existing helper and any other tracker. Never remove or replace them. Add Vigía **alongside**: call `reportUnexpected` from the helper's server-side branch, and route its browser branch through the client-error route below.
-- **One ref per error.** The reporter generates the `ref` and it cannot be overridden (do not edit the reporter). Make the helper return Vigía's `ref` to the user and show that one. If the helper must keep an id of its own, send it as `metadata: { app_ref: "..." }`.
+- **One ref per error.** If the helper already makes a short ref that users see, pass it to Vigía as `ref` (`reportUnexpected(e, { service, component, ref })`) so there is one ref end to end; otherwise make the helper return the `ref` Vigía generates and show that one. Never edit the reporter.
 - **Merge, do not replace**, an existing `instrumentation.ts` / `onRequestError` / `register`: add the Vigía call inside it (call both).
 - Do not report the same error twice. If the existing helper already catches and reports a failure, call Vigía there and nowhere else for that failure.
 
@@ -151,7 +151,7 @@ Hook the **natural points**, in this order of value:
 3. `catch` blocks of server actions, route handlers, webhooks, jobs and integrations that currently log and swallow.
 4. Silent `catch {}` blocks: either report (if the failure is unexpected) or leave a comment saying why it is safe to ignore.
 
-Pass a `component` from the catalog on every call. Add a `metadata` object only with technical, non-personal facts (route, status code, provider error code, ids of opaque records).
+Pass a `component` from the catalog on every call. The hub normalizes event `service` / `component` names (Next route patterns become `:param`, route groups are dropped, other odd characters become `-`) so an error is never lost over a name, but the catalog requires already-clean names: register catalog components in the normalized form (`render:/leads/[id]` is registered as `render:/leads/:id`). Add a `metadata` object only with technical, non-personal facts (route, status code, provider error code, ids of opaque records).
 
 ### The classifier (shared by every recipe)
 
@@ -547,7 +547,7 @@ Use `service: "edge"` and one component per function (`send-reminders`, `stripe-
 
 ### 6d. Generic Node (scripts, workers, bots, Express/Fastify)
 
-Copy the reporter to `src/vigia/reporter.ts` and the classifier to `src/vigia/classify.ts` (or the project's lib folder), build a small `reportUnexpected` like the one in 6b, and register the process hooks once at startup, before anything else:
+Copy the reporter to `src/vigia/reporter.ts` and the classifier to `src/vigia/classify.ts` (or the project's lib folder), build a small `reportUnexpected` like the one in 6b (without the `import "server-only"` line, which plain Node cannot load), and register the process hooks once at startup, before anything else:
 
 ```ts
 import { configureVigia, flushVigia, reportError } from "./vigia/reporter";

@@ -119,6 +119,8 @@ export interface VigiaContext {
   component: string;
   severity?: Severity;
   metadata?: Record<string, unknown>;
+  /** The app's own short ref, if it already shows users one. Used as the event ref when it matches [A-Za-z0-9_-]{1,64}. */
+  ref?: string;
 }
 
 export interface VigiaConfig {
@@ -139,6 +141,8 @@ export interface VigiaEvent {
   type?: "error" | "log";
   severity?: Severity;
   metadata?: Record<string, unknown>;
+  /** See VigiaContext.ref. */
+  ref?: string;
 }
 
 export const MAX_MESSAGE_CHARS = 1024;
@@ -191,6 +195,13 @@ function newRef(): string {
   } catch {
     return Math.random().toString(16).slice(2, 10).padEnd(8, "0");
   }
+}
+
+const REF_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** The caller's own ref when well-formed, otherwise a fresh one. */
+function pickRef(supplied: unknown): string {
+  return typeof supplied === "string" && REF_RE.test(supplied) ? supplied : newRef();
 }
 
 function describeError(error: unknown): { message: string; stack?: string } {
@@ -286,7 +297,7 @@ export function reportError(error: unknown, ctx: VigiaContext): string {
       const seen = reported.get(error);
       if (seen) return seen;
     }
-    ref = newRef();
+    ref = pickRef(ctx.ref);
     if (error !== null && typeof error === "object") reported.set(error, ref);
     const { message, stack } = describeError(error);
     deliver(
@@ -302,7 +313,7 @@ export function reportError(error: unknown, ctx: VigiaContext): string {
 /** Reports an event without an error object (a log line or a handled failure). Never throws. */
 export function reportEvent(ev: VigiaEvent): string {
   try {
-    const ref = newRef();
+    const ref = pickRef(ev.ref);
     const type = ev.type ?? "error";
     deliver(
       { service: ev.service, component: ev.component, type, severity: ev.severity ?? (type === "error" ? "error" : "info"), message: String(ev.message), metadata: ev.metadata },

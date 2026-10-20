@@ -95,6 +95,25 @@ describe("event ingestion", () => {
     expect((await err(single)).field).toBe("occurred_at");
   });
 
+  it("normalizes Next route patterns in service/component instead of rejecting", async () => {
+    const r = await ingest(tok, { ...ok, component: "render:/leads/[id]" });
+    expect(r.status).toBe(202);
+    expect((await lastEvent()).component).toBe("render:/leads/:id");
+    const { components } = (await (await agent("/api/v1/projects/adp/components")).json()) as any;
+    expect(components.find((c: any) => c.component === "render:/leads/:id")).toMatchObject({ documented: false });
+  });
+
+  it("still rejects a name with nothing usable, with the field", async () => {
+    const r = await ingest(tok, { ...ok, component: "!!!" });
+    expect(r.status).toBe(422);
+    expect((await err(r)).field).toBe("component");
+  });
+
+  it("keeps catalog names strict", async () => {
+    const r = await agent("/api/v1/projects/adp/components", "PUT", { components: [{ service: "web", component: "render:/leads/[id]", description: "d" }] });
+    expect(r.status).toBe(422);
+  });
+
   it("rejects heartbeats and unknown types with guidance", async () => {
     const r = await ingest(tok, { ...ok, type: "heartbeat" });
     expect(r.status).toBe(422);

@@ -81,6 +81,21 @@ describe("reporter snippet", () => {
     expect(f).toHaveBeenCalledTimes(1);
   });
 
+  it("uses a caller-supplied ref for the event, the return value and dedupe; ignores a bad one", async () => {
+    const f = vi.fn(async () => new Response("{}", { status: 202 }));
+    globalThis.fetch = f as never;
+    configureVigia({ url: "https://hub.test", token: "vgi_x" });
+    const e = new Error("own ref");
+    expect(reportError(e, { ...ctx, ref: "a1b2c3d4" })).toBe("a1b2c3d4");
+    expect(reportError(e, ctx)).toBe("a1b2c3d4");
+    expect(reportEvent({ service: "web", component: "x", message: "m", ref: "job_42-x" })).toBe("job_42-x");
+    const bad = reportError(new Error("bad ref"), { ...ctx, ref: "bad ref!" });
+    expect(bad).toMatch(/^[0-9a-f]{8}$/);
+    await flushVigia();
+    const bodies = f.mock.calls.map((c) => JSON.parse((c as unknown as [string, RequestInit])[1].body as string));
+    expect(bodies.map((b) => b.ref)).toEqual(["a1b2c3d4", "job_42-x", bad]);
+  });
+
   it("prefers mensajeReporte over message, and handles non-Error values", async () => {
     const f = vi.fn(async () => new Response("{}", { status: 202 }));
     globalThis.fetch = f as never;

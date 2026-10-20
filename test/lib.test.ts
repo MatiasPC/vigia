@@ -5,6 +5,7 @@ import { MAX_METADATA_BYTES } from "../src/config";
 import { cleanMetadata, redactText } from "../src/lib/redact";
 import { MAX_META_BYTES, MAX_VALUE_CHARS } from "../snippets/reporter";
 import { generateIngestToken, newId, safeEqual, sha256Hex, shortRef } from "../src/lib/tokens";
+import { normalizeEventName } from "../src/lib/names";
 import { hourBucket, minuteBucket, parseWindow } from "../src/lib/time";
 
 describe("redaction performance and limits", () => {
@@ -167,5 +168,19 @@ describe("tokens", () => {
     expect(await sha256Hex("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     expect(await safeEqual("abc", "abc")).toBe(true);
     expect(await safeEqual("abc", "abd")).toBe(false);
+  });
+});
+
+describe("normalizeEventName", () => {
+  it("turns route patterns and odd characters into a valid name", () => {
+    expect(normalizeEventName("render:/leads/[id]")).toBe("render:/leads/:id");
+    expect(normalizeEventName("route:/api/(app)/x/[...slug]")).toBe("route:/api/x/:slug");
+    expect(normalizeEventName("page:/docs/[[...path]]")).toBe("page:/docs/:path");
+    expect(normalizeEventName("x:/(app)/leads")).toBe("x:/leads");
+    expect(normalizeEventName("/(app)/leads")).toBe("leads"); // leading junk is stripped last
+    expect(normalizeEventName("  Bot Send!  ")).toBe("bot-send");
+    expect(normalizeEventName("client:/leads/:id")).toBe("client:/leads/:id");
+    expect(normalizeEventName("x".repeat(200))).toHaveLength(80);
+    expect(normalizeEventName("!!!")).toBe("");
   });
 });

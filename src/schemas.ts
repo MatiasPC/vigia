@@ -5,6 +5,7 @@ import {
   MAX_COMPONENT_PATHS,
   MAX_TOKEN_LABEL,
 } from "./config";
+import { normalizeEventName } from "./lib/names";
 
 const NAME_RE = /^[a-z0-9][a-z0-9._:/-]*$/;
 
@@ -23,6 +24,15 @@ function nameSchema(what: string) {
 
 export const serviceName = nameSchema("service");
 export const componentName = nameSchema("component");
+
+// Events are normalized instead of rejected: an error must never be lost over its name.
+function lenientName(what: string) {
+  const message = `${what} must be lowercase letters, digits and . _ : / - (starting with a letter or digit), e.g. 'web', 'api', 'bot', 'edge', 'cron'`;
+  return z
+    .string({ error: `${what} is required, e.g. 'web', 'api', 'bot', 'edge', 'cron'` })
+    .transform(normalizeEventName)
+    .refine((v) => v.length > 0, { error: message });
+}
 
 function httpUrl(what: string) {
   const message = `${what} must be an http(s) URL, e.g. 'https://adp-crm.vercel.app'`;
@@ -86,8 +96,8 @@ export const ComponentKey = z.object({
 
 export const EventIn = z.object({
   project: z.string().optional(),
-  service: serviceName,
-  component: componentName,
+  service: lenientName("service"),
+  component: lenientName("component"),
   type: z.enum(["error", "log"], {
     error: (iss) =>
       iss.input === "heartbeat" ? "heartbeats are not events; see /integrate.md" : "type must be 'error' or 'log'",

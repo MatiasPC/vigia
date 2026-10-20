@@ -6,6 +6,8 @@ import { AGENT_TOKEN, api } from "./helpers";
 describe("agent-facing docs", () => {
   it("integrate.md covers the ten steps and never leaks a placeholder", async () => {
     const md = await (await api("/integrate.md")).text();
+    expect(md).not.toContain("app_ref");
+    expect(md).toContain("metadata?, ref?");
     for (const s of [
       "VIGIA_URL",
       "VIGIA_INGEST_TOKEN",
