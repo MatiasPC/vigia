@@ -1,0 +1,34 @@
+{
+  "name": "vigia",
+  "version": "0.1.0",
+  "description": "",
+  "directories": {
+    "doc": "docs"
+  },
+  "scripts": {
+    "embed": "node scripts/embed.mjs",
+    "dev": "wrangler dev",
+    "test": "npm run embed && vitest run",
+    "typecheck": "npm run embed && wrangler types && tsc --noEmit",
+    "deploy": "npm run embed && wrangler deploy",
+    "db:migrate:local": "wrangler d1 migrations apply vigia --local",
+    "gen-token": "node -e \"console.log('vga_'+require('crypto').randomBytes(32).toString('base64url'))\""
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.3.1",
+    "hono": "^4.13.13",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.4.6",
+    "@modelcontextprotocol/client": "^2.3.1",
+    "typescript": "^6.0.3",
+    "vitest": "~4.1.12",
+    "wrangler": "^4.151.3"
+  },
+  "private": true
+}

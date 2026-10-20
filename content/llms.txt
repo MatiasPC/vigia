@@ -1,0 +1,3 @@
+# Vigía
+
+> Placeholder. Hub: {{BASE_URL}}
