@@ -1,4 +1,6 @@
-// Vigía reporter. Copy this file verbatim into your app (Node, Edge, Deno). Zero imports.
+// Vigía reporter, version 1. Copy this file verbatim into your app (Node, Edge, Deno). Zero imports.
+// Source: <hub>/snippets/reporter.ts
+// Never throws, never waits longer than its timeout, never sends raw emails or long digit runs.
 
 // ── Privacy ──────────────────────────────────────────────────────────────
 
@@ -59,6 +61,15 @@ export function redactText(text: string): string {
   return redact(text, false);
 }
 
+/**
+ * Redacts, then cuts to `max` chars. The input is pre-cut with slack so cost stays bounded
+ * but an email straddling the boundary is still masked whole. Never leaves half a surrogate pair.
+ */
+export function cutAndRedact(text: string, max: number): string {
+  const out = redactText(text.slice(0, max + MAX_EMAIL_CHARS)).slice(0, max);
+  return /[\ud800-\udbff]$/.test(out) ? out.slice(0, -1) : out;
+}
+
 function byteLength(s: string): number {
   return new TextEncoder().encode(s).length;
 }
@@ -97,4 +108,207 @@ export function cleanMetadata(meta: unknown): Record<string, string | number | b
     delete kept[keys.pop() as string];
   }
   return kept;
+}
+
+// ── Delivery ─────────────────────────────────────────────────────────────
+
+export type Severity = "info" | "warning" | "error" | "critical";
+
+export interface VigiaContext {
+  service: string;
+  component: string;
+  severity?: Severity;
+  metadata?: Record<string, unknown>;
+}
+
+export interface VigiaConfig {
+  url?: string;
+  token?: string;
+  environment?: string;
+  release?: string;
+  /** Receives the send promise; pass Next's `after`, Vercel's `waitUntil` or `EdgeRuntime.waitUntil`. */
+  waitUntil?: (p: Promise<unknown>) => void;
+  timeoutMs?: number;
+  log?: boolean;
+}
+
+export interface VigiaEvent {
+  service: string;
+  component: string;
+  message: string;
+  type?: "error" | "log";
+  severity?: Severity;
+  metadata?: Record<string, unknown>;
+}
+
+const MAX_MESSAGE_CHARS = 1024;
+const MAX_STACK_CHARS = 16384;
+const DEFAULT_TIMEOUT_MS = 2000;
+
+let config: VigiaConfig = {};
+const pending = new Set<Promise<void>>();
+const reported = new WeakMap<object, string>();
+
+/** Merges into the current config. Values left unset fall back to environment variables. */
+export function configureVigia(next: VigiaConfig): void {
+  config = { ...config, ...next };
+}
+
+function envVar(name: string): string | undefined {
+  try {
+    const g = globalThis as unknown as {
+      process?: { env?: Record<string, string | undefined> };
+      Deno?: { env: { get(k: string): string | undefined } };
+    };
+    const v = g.process?.env?.[name];
+    if (v) return v;
+  } catch {
+    // fall through to Deno
+  }
+  try {
+    const g = globalThis as unknown as { Deno?: { env: { get(k: string): string | undefined } } };
+    return g.Deno?.env.get(name) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function firstEnv(...names: string[]): string | undefined {
+  for (const n of names) {
+    const v = envVar(n);
+    if (v) return v;
+  }
+  return undefined;
+}
+
+function newRef(): string {
+  try {
+    const b = new Uint8Array(4);
+    globalThis.crypto.getRandomValues(b);
+    return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return Math.random().toString(16).slice(2, 10).padEnd(8, "0");
+  }
+}
+
+function describeError(error: unknown): { message: string; stack?: string } {
+  try {
+    if (error !== null && typeof error === "object") {
+      const custom = (error as { mensajeReporte?: unknown }).mensajeReporte;
+      const stack = (error as { stack?: unknown }).stack;
+      const message = (error as { message?: unknown }).message;
+      const text = typeof custom === "string" && custom ? custom : typeof message === "string" ? message : "";
+      return { message: text || `Non-Error thrown: ${typeof error}`, stack: typeof stack === "string" ? stack : undefined };
+    }
+    if (typeof error === "string" && error) return { message: error };
+  } catch {
+    // hostile getters: fall through
+  }
+  return { message: `Non-Error thrown: ${typeof error}` };
+}
+
+function timeoutSignal(ms: number): AbortSignal {
+  if (typeof AbortSignal.timeout === "function") return AbortSignal.timeout(ms);
+  const c = new AbortController();
+  setTimeout(() => c.abort(), ms);
+  return c.signal;
+}
+
+async function post(url: string, token: string, body: string, timeoutMs: number): Promise<void> {
+  try {
+    const res = await fetch(`${url.replace(/\/+$/, "")}/api/v1/events`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body,
+      signal: timeoutSignal(timeoutMs),
+    });
+    try {
+      void res.body?.cancel();
+    } catch {
+      // body already consumed
+    }
+    if (!res.ok) console.error(`[vigia] hub responded ${res.status}`);
+  } catch (e) {
+    let name = "Error";
+    try {
+      name = String((e as { name?: unknown })?.name || "Error");
+    } catch {
+      // keep default
+    }
+    console.error(`[vigia] send failed: ${name}`);
+  }
+}
+
+function deliver(
+  ev: { service: string; component: string; type: "error" | "log"; severity: Severity; message: string; stack?: string; metadata?: Record<string, unknown> },
+  ref: string,
+): void {
+  const message = cutAndRedact(ev.message, MAX_MESSAGE_CHARS);
+  if (config.log !== false) {
+    console.error("[vigia] " + JSON.stringify({ ref, service: ev.service, component: ev.component, severity: ev.severity, message }));
+  }
+  const url = config.url ?? envVar("VIGIA_URL");
+  const token = config.token ?? envVar("VIGIA_INGEST_TOKEN");
+  if (!url || !token) return;
+  const payload = {
+    service: ev.service,
+    component: ev.component,
+    type: ev.type,
+    severity: ev.severity,
+    message,
+    stack: ev.stack === undefined ? undefined : cutAndRedact(ev.stack, MAX_STACK_CHARS),
+    ref,
+    environment: config.environment ?? firstEnv("VIGIA_ENVIRONMENT", "VERCEL_ENV", "NODE_ENV") ?? "unknown",
+    release: config.release ?? firstEnv("VIGIA_RELEASE", "VERCEL_GIT_COMMIT_SHA"),
+    occurred_at: new Date().toISOString(),
+    metadata: cleanMetadata(ev.metadata),
+  };
+  const timeoutMs = typeof config.timeoutMs === "number" && config.timeoutMs > 0 ? config.timeoutMs : DEFAULT_TIMEOUT_MS;
+  const send: Promise<void> = post(url, token, JSON.stringify(payload), timeoutMs).finally(() => pending.delete(send));
+  pending.add(send);
+  try {
+    config.waitUntil?.(send);
+  } catch {
+    // no request context to extend: the promise is still tracked by flushVigia
+  }
+}
+
+/** Reports a caught error. Returns a short ref to show the user; never throws. */
+export function reportError(error: unknown, ctx: VigiaContext): string {
+  try {
+    if (error !== null && typeof error === "object") {
+      const seen = reported.get(error);
+      if (seen) return seen;
+    }
+    const ref = newRef();
+    if (error !== null && typeof error === "object") reported.set(error, ref);
+    const { message, stack } = describeError(error);
+    deliver(
+      { service: ctx.service, component: ctx.component, type: "error", severity: ctx.severity ?? "error", message, stack, metadata: ctx.metadata },
+      ref,
+    );
+    return ref;
+  } catch {
+    return newRef();
+  }
+}
+
+/** Reports an event without an error object (a log line or a handled failure). Never throws. */
+export function reportEvent(ev: VigiaEvent): string {
+  try {
+    const ref = newRef();
+    const type = ev.type ?? "error";
+    deliver(
+      { service: ev.service, component: ev.component, type, severity: ev.severity ?? (type === "error" ? "error" : "info"), message: String(ev.message), metadata: ev.metadata },
+      ref,
+    );
+    return ref;
+  } catch {
+    return newRef();
+  }
+}
+
+/** Resolves when every in-flight send has settled. Call before a short-lived process exits. */
+export async function flushVigia(): Promise<void> {
+  while (pending.size > 0) await Promise.allSettled([...pending]);
 }

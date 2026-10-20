@@ -1,1 +1,1 @@
-export { redactText, cleanMetadata } from "../../snippets/reporter";
+export { redactText, cleanMetadata, cutAndRedact } from "../../snippets/reporter";

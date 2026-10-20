@@ -10,15 +10,13 @@ import {
 import type { ProjectRow } from "../env";
 import { ApiError, fromZod } from "../http/errors";
 import { fingerprint } from "../lib/fingerprint";
-import { cleanMetadata, redactText } from "../lib/redact";
+import { cleanMetadata, cutAndRedact } from "../lib/redact";
 import { severityRank, type Severity } from "../lib/severity";
 import { hourBucket } from "../lib/time";
 import { newId, shortRef } from "../lib/tokens";
 import { EventIn, type EventInput } from "../schemas";
 import { ensureComponentStmts } from "./components";
 import { consumeRateLimit } from "./ratelimit";
-
-const MAX_EMAIL_CHARS = 320; // longest email the redactor can match is 345 chars; a cut inside one would leak its prefix
 
 export interface IngestResult {
   accepted: number;
@@ -69,15 +67,6 @@ function validate(project: ProjectRow, body: unknown): { events: EventInput[]; i
   return { events, isBatch };
 }
 
-/**
- * Redacts, then cuts to `max` chars. The input is pre-cut with slack so cost stays bounded
- * but an email straddling the boundary is still masked whole. Never leaves half a surrogate pair.
- */
-function redactTruncated(text: string, max: number): string {
-  const out = redactText(text.slice(0, max + MAX_EMAIL_CHARS)).slice(0, max);
-  return /[\ud800-\udbff]$/.test(out) ? out.slice(0, -1) : out;
-}
-
 function clampOccurredAt(value: string | undefined, now: Date): string {
   if (value === undefined) return now.toISOString();
   const t = Date.parse(value);
@@ -88,7 +77,7 @@ function clampOccurredAt(value: string | undefined, now: Date): string {
 }
 
 async function prepare(project: ProjectRow, e: EventInput, now: Date): Promise<Prepared> {
-  const message = redactTruncated(e.message, MAX_MESSAGE_CHARS);
+  const message = cutAndRedact(e.message, MAX_MESSAGE_CHARS);
   const occurredAt = clampOccurredAt(e.occurred_at, now);
   const environment = e.environment ?? null;
   return {
@@ -99,7 +88,7 @@ async function prepare(project: ProjectRow, e: EventInput, now: Date): Promise<P
     type: e.type,
     severity: e.severity ?? (e.type === "error" ? "error" : "info"),
     message,
-    stack: e.stack === undefined ? null : redactTruncated(e.stack, MAX_STACK_CHARS),
+    stack: e.stack === undefined ? null : cutAndRedact(e.stack, MAX_STACK_CHARS),
     environment,
     release: e.release ?? null,
     metadata: JSON.stringify(cleanMetadata(e.metadata)),
