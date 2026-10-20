@@ -45,7 +45,7 @@ export function fromZod(err: z.ZodError, prefix = ""): ApiError {
 export function handleError(err: Error, c: Context<AppEnv>): Response {
   if (err instanceof ApiError) {
     return c.json(
-      { error: { code: err.code, message: err.message, ...err.extra } },
+      { error: { ...err.extra, code: err.code, message: err.message } },
       err.status as ContentfulStatusCode,
     );
   }
