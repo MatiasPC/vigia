@@ -1,8 +1,13 @@
+import type { z } from "zod";
 import { Hono } from "hono";
 import { MAX_BODY_BYTES } from "../config";
 import type { AppEnv } from "../env";
-import { requireIngest } from "../http/auth";
+import { requireAgent, requireIngest } from "../http/auth";
 import { readJson } from "../http/body";
+import { fromZod } from "../http/errors";
+import { EventsQuery, GroupsQuery } from "../schemas";
+import { getEvent, listEvents } from "../services/events";
+import { listGroups } from "../services/groups";
 import { ingestEvents } from "../services/ingest";
 
 export const eventRoutes = new Hono<AppEnv>();
@@ -14,3 +19,16 @@ eventRoutes.post("/", requireIngest, async (c) => {
   });
   return c.json(await ingestEvents(c.env.DB, c.get("project"), c.get("tokenId"), body), 202);
 });
+
+function parseQuery<S extends z.ZodType>(schema: S, query: Record<string, string>): z.infer<S> {
+  const parsed = schema.safeParse(query);
+  if (!parsed.success) throw fromZod(parsed.error);
+  return parsed.data;
+}
+
+eventRoutes.get("/", requireAgent, async (c) => c.json(await listEvents(c.env.DB, parseQuery(EventsQuery, c.req.query()))));
+
+// Registered before "/:id" so "groups" is not read as an event id.
+eventRoutes.get("/groups", requireAgent, async (c) => c.json(await listGroups(c.env.DB, parseQuery(GroupsQuery, c.req.query()))));
+
+eventRoutes.get("/:id", requireAgent, async (c) => c.json(await getEvent(c.env.DB, c.req.param("id"))));

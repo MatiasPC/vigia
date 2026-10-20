@@ -92,3 +92,43 @@ export const EventIn = z.object({
   metadata: z.record(z.string(), z.unknown(), { error: "metadata must be a flat object, e.g. {\"path\":\"/api/x\"}" }).optional(),
 });
 export type EventInput = z.infer<typeof EventIn>;
+
+const optStr = (what: string, example: string) =>
+  z.string({ error: `${what} must be a string, e.g. ${example}` }).min(1, `${what} must not be empty, e.g. ${example}`).optional();
+
+function limitSchema(max: number) {
+  const msg = `limit must be a whole number between 1 and ${max}, e.g. ?limit=${Math.min(20, max)}`;
+  return z.coerce.number({ error: msg }).int({ error: msg }).min(1, msg).max(max, msg).optional();
+}
+
+const windowFields = {
+  since: optStr("since", "?since=24h or ?since=2026-10-20T00:00:00Z"),
+  until: optStr("until", "?until=2026-10-21T00:00:00Z"),
+};
+
+export const EventsQuery = z.object({
+  project: optStr("project", "?project=adp"),
+  service: optStr("service", "?service=bot"),
+  component: optStr("component", "?component=whatsapp-send"),
+  severity: z
+    .enum(["info", "warning", "error", "critical"], { error: "severity must be one of info, warning, error, critical, e.g. ?severity=critical" })
+    .optional(),
+  type: z.enum(["error", "log"], { error: "type must be 'error' or 'log', e.g. ?type=error" }).optional(),
+  environment: optStr("environment", "?environment=production"),
+  fingerprint: optStr("fingerprint", "?fingerprint=<fingerprint from /api/v1/events/groups>"),
+  ref: optStr("ref", "?ref=a1b2c3d4"),
+  ...windowFields,
+  limit: limitSchema(200),
+  cursor: optStr("cursor", "the next_cursor value of the previous page"),
+});
+export type EventsQueryInput = z.infer<typeof EventsQuery>;
+
+export const GroupsQuery = z.object({
+  project: optStr("project", "?project=adp"),
+  service: optStr("service", "?service=bot"),
+  component: optStr("component", "?component=whatsapp-send"),
+  environment: optStr("environment", "?environment=production"),
+  ...windowFields,
+  limit: limitSchema(100),
+});
+export type GroupsQueryInput = z.infer<typeof GroupsQuery>;

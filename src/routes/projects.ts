@@ -4,6 +4,7 @@ import { requireAgent } from "../http/auth";
 import { parseBody } from "../http/body";
 import { fromZod } from "../http/errors";
 import { ComponentKey, ComponentsUpsert, ProjectCreate, ProjectPatch, TokenCreate } from "../schemas";
+import { sendTestEvent } from "../services/events";
 import { deleteComponent, listComponents, upsertComponents } from "../services/components";
 import {
   createProject,
@@ -57,4 +58,9 @@ projectRoutes.delete("/:slug/components", async (c) => {
   if (!parsed.success) throw fromZod(parsed.error);
   await deleteComponent(c.env.DB, c.req.param("slug"), parsed.data.service, parsed.data.component);
   return c.json({ deleted: true });
+});
+
+projectRoutes.post("/:slug/test-event", async (c) => {
+  const project = await requireProjectRow(c.env.DB, c.req.param("slug"));
+  return c.json(await sendTestEvent(c.env.DB, project), 201);
 });
