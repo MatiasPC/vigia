@@ -74,7 +74,12 @@ export function buildOpenApi(baseUrl: string): Json {
         bearerAuth: {
           type: "http",
           scheme: "bearer",
-          description: "Agent token for /api/v1/projects/*, GET /api/v1/events*, and /mcp. A project's vgi_ ingest token only works for POST /api/v1/events.",
+          description: "Agent token (vga_...; it must not start with vgi_) for /api/v1/projects/*, GET /api/v1/events*, and /mcp.",
+        },
+        ingestAuth: {
+          type: "http",
+          scheme: "bearer",
+          description: "A project's ingest token (vgi_...), only for POST /api/v1/events. The agent token is rejected there with 403 wrong_token_type.",
         },
       },
       schemas: {
@@ -92,6 +97,29 @@ export function buildOpenApi(baseUrl: string): Json {
       },
     },
     paths: {
+      "/": {
+        get: { summary: "Plain-text pointer to the docs (public).", security: [], responses: { "200": { description: "text/plain" } } },
+      },
+      "/integrate.md": {
+        get: {
+          summary: "The integration guide for coding agents, with this hub's URL filled in (public). Same text as the get_integration_guide MCP tool.",
+          security: [],
+          responses: { "200": { description: "text/markdown" } },
+        },
+      },
+      "/llms.txt": {
+        get: { summary: "API map for LLM agents (public).", security: [], responses: { "200": { description: "text/plain" } } },
+      },
+      "/snippets/reporter.ts": {
+        get: {
+          summary: "The zero-dependency reporter to copy verbatim into an app (public).",
+          security: [],
+          responses: { "200": { description: "text/plain (TypeScript)" } },
+        },
+      },
+      "/api/v1/openapi.json": {
+        get: { summary: "This document (public).", security: [], responses: { "200": ok("OpenAPI 3.1 document.") } },
+      },
       "/health": {
         get: { summary: "Liveness of the hub itself (public).", security: [], responses: { "200": ok("{status:'ok', service, version}") } },
       },
@@ -163,7 +191,7 @@ export function buildOpenApi(baseUrl: string): Json {
       "/api/v1/events": {
         post: {
           summary: "Ingest one event or an array of up to 50. Needs a project ingest token (vgi_...), not the agent token.",
-          security: agent,
+          security: [{ ingestAuth: [] }],
           requestBody: {
             required: true,
             content: {
@@ -178,7 +206,7 @@ export function buildOpenApi(baseUrl: string): Json {
             ...COMMON_ERRORS,
             ...VALIDATION,
             "413": errorResponse("Body larger than 256 KB."),
-            "429": errorResponse("Rate limit for this token (300 events/minute)."),
+            "429": errorResponse("Rate limit for this project (300 events/minute)."),
           },
         },
         get: {

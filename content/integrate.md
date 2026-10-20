@@ -14,9 +14,12 @@ You are done when **all** of these are true:
 - [ ] Errors are hooked at the natural points for this stack: framework error hook, error screens, server actions / route handlers / jobs, and previously silent `catch {}` blocks (step 6).
 - [ ] The app has a `GET /api/health` endpoint (step 7).
 - [ ] No personal data or message contents are sent (step 8).
+- [ ] The project's own typecheck, lint and build pass (whatever it already uses: `tsc --noEmit`, `npm run lint`, `npm run build`) with your changes.
 - [ ] `CLAUDE.md` (or `AGENTS.md`) has a `## Vigía` block (step 9).
 - [ ] You triggered a **real error through the app's own code**, and `list_events` shows it with the right service and component (step 10).
-- [ ] The production commands are prepared and shown to the human, **not run** (step 4).
+- [ ] The production commands (env vars, secrets, deploys, migrations) are prepared and shown to the human, **not run** (steps 4 and 7).
+
+Working rules for the whole job: work on a feature branch (e.g. `feat/vigia`), never commit on `main`, and never push; leave the changes committed on the branch or in the working tree for the human to review.
 
 ## 2. What you need
 
@@ -82,7 +85,7 @@ Optional: `VIGIA_ENVIRONMENT` (otherwise `VERCEL_ENV`, then `NODE_ENV`) and `VIG
 - Next.js and most Node apps: `.env.local`.
 - Supabase Edge Functions: `supabase/functions/.env` (used by `supabase functions serve --env-file supabase/functions/.env`).
 
-Verify the file is git-ignored before writing (`git check-ignore -v .env.local`); add the pattern to `.gitignore` if not. Also append the two variable **names** (no values) to `.env.example` if the repo has one.
+For Edge Functions also set `VIGIA_ENVIRONMENT=development` in that file (otherwise events arrive with environment `unknown`). Verify the file is git-ignored before writing (`git check-ignore -v .env.local`); add the pattern to `.gitignore` if not. Also append the two variable **names** (no values) to `.env.example` if the repo has one.
 
 **Production (you prepare, you do not run).** Issue a separate token so it can be revoked on its own: `create_ingest_token {slug, label: "production"}`. Then build the exact commands for the stack you found and **show them to the human**. Run them only after an explicit OK in this session (they change production of a live app), and only if the relevant CLI is logged in; otherwise the human copies them.
 
@@ -123,14 +126,23 @@ Next to the reporter, create one project wrapper that holds the project's conven
 
 Only **unexpected** errors are reported. Expected errors are the app working as designed, and reporting them drowns the real ones.
 
-- **Expected, do not report:** validation errors (zod/yup/form validation), permission/auth denials (RLS, `42501`, "not allowed"), business-rule errors the code throws on purpose (a plain `new Error("The slot is already taken")`, domain error classes), duplicate / constraint violations (Postgres `23xxx`), "no row found" from `.single()` (`PGRST116`), and a provider's normal "no" (e.g. "this number has no WhatsApp").
-- **Unexpected, report:** native errors (`TypeError`, `RangeError`, `ReferenceError`, `SyntaxError`: always bugs), network failures (`fetch failed`), timeouts and aborts, errors from third-party integrations (Meta, Stripe, Brevo, Supabase Auth being down), infrastructure database errors (connection, timeout, deadlock, syntax, missing column), and anything that is not an `Error` at all.
+- **Expected, do not report:** validation errors (zod/yup/form validation), permission/auth denials (RLS, `42501`, "not allowed"), business-rule errors the code throws on purpose (a plain `new Error("The slot is already taken")` in code whose message the user reads, domain error classes), duplicate / constraint violations (Postgres `23xxx`), "no row found" from `.single()` (`PGRST116`), and a provider's normal "no" (e.g. "this number has no WhatsApp").
+- **Unexpected, report:** failures of integrations (a plain `throw new Error("token " + res.status)` for a provider response counts here: make it an `IntegrationError`, see the classifier below), native errors (`TypeError`, `RangeError`, `ReferenceError`, `SyntaxError`: always bugs), network failures (`fetch failed`), timeouts and aborts, errors from third-party integrations (Meta, Stripe, Brevo, Supabase Auth being down), infrastructure database errors (connection, timeout, deadlock, syntax, missing column), and anything that is not an `Error` at all.
 
-This is the pattern used by the reference implementation (its `lib/observability/errores.ts`); the wrapper below inlines it so you do not need that repo.
+This is the pattern used by the reference implementation (its `lib/observability/errores.ts`); the classifier in step 6 inlines it so you do not need that repo.
 
 ## 6. Hook it in
 
 Pick the recipe(s) that match the stack. Detect it from `package.json` (`next` version), `supabase/functions/`, or a plain Node entry point. A repo can need several (a Next.js app **and** Edge Functions).
+
+**Paths in this guide are relative to the app's folder.** If the app is not at the repo root (for example `web/`), run every command and create every file there; `CLAUDE.md` / `AGENTS.md` (step 9) still goes at the repo root, with the folder noted.
+
+**Look for existing error handling first, and keep it.** Search for a central error helper (`logError`, `captureException`, `handleError`...), an `instrumentation.ts`, `error.tsx` files, and another tracker (Sentry, Bugsnag, a log drain). The rules:
+
+- **Keep** the existing helper and any other tracker. Never remove or replace them. Add Vigía **alongside**: call `reportUnexpected` from the helper's server-side branch, and route its browser branch through the client-error route below.
+- **One ref per error.** The reporter generates the `ref` and it cannot be overridden (do not edit the reporter). Make the helper return Vigía's `ref` to the user and show that one. If the helper must keep an id of its own, send it as `metadata: { app_ref: "..." }`.
+- **Merge, do not replace**, an existing `instrumentation.ts` / `onRequestError` / `register`: add the Vigía call inside it (call both).
+- Do not report the same error twice. If the existing helper already catches and reports a failure, call Vigía there and nowhere else for that failure.
 
 Hook the **natural points**, in this order of value:
 
@@ -141,28 +153,32 @@ Hook the **natural points**, in this order of value:
 
 Pass a `component` from the catalog on every call. Add a `metadata` object only with technical, non-personal facts (route, status code, provider error code, ids of opaque records).
 
-### 6a. Next.js 15+ (App Router)
+### The classifier (shared by every recipe)
 
-`after` from `next/server` keeps the request alive until the send finishes.
-
-**`lib/vigia/reporter.ts`**: the byte-for-byte copy (step 5).
-
-**`lib/vigia/index.ts`**: the project wrapper.
+Create `lib/vigia/classify.ts` (for Edge Functions, the **same file** is copied to `supabase/functions/_shared/classify.ts`). It has no imports, so it runs unchanged on Node, Edge and Deno. It is the single source of the expected-vs-unexpected rule; do not fork it.
 
 ```ts
-import "server-only";
-import { after } from "next/server";
-import { configureVigia, reportError, type VigiaContext } from "./reporter";
+/**
+ * Failure of something outside the app (a provider API, a webhook target, a storage service).
+ * Pass a TECHNICAL message only: provider, HTTP status, provider error code. Never a response body,
+ * a recipient or any user data. Reported unless `expected` is true (a normal "no" from the provider).
+ */
+export class IntegrationError extends Error {
+  readonly expected: boolean;
+  constructor(technical: string, opts: { expected?: boolean } = {}) {
+    super(technical);
+    this.name = "IntegrationError";
+    this.expected = opts.expected ?? false;
+  }
+}
 
-configureVigia({
-  url: process.env.VIGIA_URL,
-  token: process.env.VIGIA_INGEST_TOKEN,
-  environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,
-  release: process.env.VERCEL_GIT_COMMIT_SHA,
-  waitUntil: after, // outside a request (scripts, tests) it throws; the reporter catches that and flushVigia() covers it
-});
-
-export { reportError, reportEvent, flushVigia } from "./reporter";
+export interface ClassifyOptions {
+  /**
+   * true (default): a plain `Error` is a business-rule message meant for the user ("The slot is taken") -> expected.
+   * false: nobody reads plain errors as messages (Edge Functions, webhooks, jobs, crons) -> a plain `Error` is a failure.
+   */
+  plainErrorsExpected?: boolean;
+}
 
 const NATIVE = ["TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError"];
 const INFRA = ["AbortError", "TimeoutError", "AuthRetryableFetchError", "AuthUnknownError"];
@@ -170,17 +186,51 @@ const INFRA = ["AbortError", "TimeoutError", "AuthRetryableFetchError", "AuthUnk
 const EXPECTED_PG = new Set(["42501", "P0001", "P0002", "23502", "23503", "23505", "23514", "23P01", "PGRST116"]);
 
 /** True when the error is the app working as designed (validation, permission, business rule). */
-export function isExpectedError(e: unknown): boolean {
+export function isExpectedError(e: unknown, opts: ClassifyOptions = {}): boolean {
   if (e && typeof e === "object") {
     const { name, code, expected, details, hint } = e as Record<string, unknown>;
     if (name === "ZodError" || expected === true) return true;
-    if (typeof code === "string" && code) return EXPECTED_PG.has(code) || code.startsWith("23");
+    if (name === "IntegrationError") return false; // checked before the plain-Error rule on purpose
+    if (typeof code === "string" && code) return EXPECTED_PG.has(code);
     // supabase-js wraps network failures in a PostgREST-shaped error with no code: that is infrastructure.
     if (details !== undefined && hint !== undefined) return false;
   }
-  if (e instanceof Error) return !NATIVE.includes(e.name) && !INFRA.includes(e.name);
-  return false;
+  if (e instanceof Error) {
+    if (NATIVE.includes(e.name) || INFRA.includes(e.name)) return false;
+    return opts.plainErrorsExpected ?? true;
+  }
+  return false; // not even an Error: unexpected
 }
+```
+
+**Convert provider failures to `IntegrationError`.** Search the code for `if (!res.ok) throw new Error(...)` and similar calls to Meta, Stripe, Brevo, Supabase Auth, any HTTP API, and change them to `throw new IntegrationError("whatsapp send failed: HTTP " + res.status + " code " + code)`, using only the status and the provider's error code. **Never** put `await res.text()` / `res.json()` bodies in the message: they can contain contacts and message contents. A plain `new Error(...)` thrown for a provider failure would be classified as a business message and silently dropped.
+
+Where nobody reads plain errors as user messages (Edge Functions through `withVigia`, webhooks, jobs, crons), always pass `{ plainErrorsExpected: false }`: everything is reported except `ZodError`, `expected: true` and the expected Postgres codes.
+
+### 6a. Next.js 15.1+ (App Router)
+
+`after` from `next/server` is stable from Next.js 15.1.0. On 15.0 or older use recipe 6b. `after` keeps the request alive until the send finishes.
+
+**`lib/vigia/reporter.ts`**: the byte-for-byte copy (step 5). **`lib/vigia/classify.ts`**: from the classifier section above.
+
+**`lib/vigia/index.ts`**: the project wrapper.
+
+```ts
+import "server-only";
+import { after } from "next/server";
+import { configureVigia, reportError, type VigiaContext } from "./reporter";
+import { isExpectedError, type ClassifyOptions } from "./classify";
+
+configureVigia({
+  url: process.env.VIGIA_URL,
+  token: process.env.VIGIA_INGEST_TOKEN,
+  environment: process.env.VIGIA_ENVIRONMENT ?? process.env.VERCEL_ENV ?? process.env.NODE_ENV,
+  release: process.env.VIGIA_RELEASE ?? process.env.VERCEL_GIT_COMMIT_SHA,
+  waitUntil: after, // outside a request (scripts, tests) it throws; the reporter catches that and flushVigia() covers it
+});
+
+export { reportError, reportEvent, flushVigia } from "./reporter";
+export { IntegrationError, isExpectedError } from "./classify";
 
 /** Makes any string a valid component name: lowercase, [a-z0-9._:/-], max 80, starting with a letter or digit. */
 export function safeComponent(raw: string): string {
@@ -194,58 +244,99 @@ export function safeComponent(raw: string): string {
 }
 
 /** Reports only unexpected errors. Returns the ref, or null when the error was expected. */
-export function reportUnexpected(e: unknown, ctx: VigiaContext): string | null {
-  return isExpectedError(e) ? null : reportError(e, { ...ctx, component: safeComponent(ctx.component) });
+export function reportUnexpected(e: unknown, ctx: VigiaContext, opts?: ClassifyOptions): string | null {
+  return isExpectedError(e, opts) ? null : reportError(e, { ...ctx, component: safeComponent(ctx.component) });
 }
 ```
 
-**`instrumentation.ts`** (project root, or `src/` if the app uses `src/`): `onRequestError` receives every server error no `catch` handled (page render, server actions, route handlers). Report, then **await the flush**, because the runtime may freeze right after this hook returns.
+**`instrumentation.ts`** (app root, or `src/` if the app uses `src/`): `onRequestError` receives every server error no `catch` handled (page render, server actions, route handlers). Report, then **await the flush**, because the runtime may freeze right after this hook returns. If the file exists, add this export's body to the existing one (call both).
 
 ```ts
 import type { Instrumentation } from "next";
 
 export const onRequestError: Instrumentation.onRequestError = async (err, request, context) => {
-  const { reportError, flushVigia, safeComponent } = await import("@/lib/vigia");
+  const { reportUnexpected, flushVigia } = await import("@/lib/vigia");
   const error = err as Error & { digest?: string };
-  reportError(error, {
-    service: context.routeType === "route" ? "api" : "web",
-    // One catch-all catalog component keeps the catalog small. routePath is the pattern (/leads/[id]),
-    // never the real URL: no ids, no query string.
-    component: "unhandled",
-    metadata: { route: context.routePath, routeType: context.routeType, digest: error.digest, method: request.method },
-  });
+  reportUnexpected(
+    error,
+    {
+      service: context.routeType === "route" ? "api" : "web",
+      // One catch-all catalog component keeps the catalog small. routePath is the pattern (/leads/[id]),
+      // never the real URL: no ids, no query string.
+      component: "unhandled",
+      metadata: { route: context.routePath, routeType: context.routeType, digest: error.digest, method: request.method },
+    },
+    { plainErrorsExpected: false }, // nothing caught this error, so it is a failure whatever its class
+  );
   await flushVigia();
 };
 ```
 
-Register `web` / `unhandled` and `api` / `unhandled` ("Errors no code caught: render, actions, route handlers") in the catalog. If the project would rather have one component per route, pass `safeComponent(context.routeType + ":" + context.routePath)` as the component instead (it turns `/leads/[id]` into `/leads/:id`).
+Register `web` / `unhandled` and `api` / `unhandled` ("Errors no code caught: render, actions, route handlers") in the catalog.
 
-**Error screens → server route.** Browser code cannot hold the token, so error screens POST to a same-origin route. Create `app/api/client-error/route.ts`:
+**Error screens go through a server route.** Browser code cannot hold the token, so error screens POST to a same-origin route. Create `app/api/client-error/route.ts`:
 
 ```ts
 import { NextResponse } from "next/server";
-import { flushVigia, reportError, safeComponent } from "@/lib/vigia";
+import { flushVigia, reportEvent } from "@/lib/vigia";
 
-export const runtime = "nodejs";
-export const dynamic = "force-dynamic";
+// No `runtime` / `dynamic` exports on purpose: POST handlers are dynamic already, and those exports
+// break `next build` when the project enables `cacheComponents` (Next.js 16).
 
 // Public on purpose (the error can happen on /login, before any session), so it is defended:
-// same origin, body <= 4 KB, 20 reports per minute per instance, fixed fields only, no stack, answers { ref }.
+// same origin, body <= 4 KB (counted in bytes), 20 reports per minute per instance, fixed fields only,
+// no stack, answers { ref }.
 const MAX_BYTES = 4096;
 const PER_MINUTE = 20;
+// true when instrumentation.ts (onRequestError) is installed: it already reported server-side errors,
+// which reach the browser with a `digest`. Set to false on Next.js 14.
+const SERVER_HOOK_INSTALLED = true;
 let windowStart = 0;
 let inWindow = 0;
 
 const clip = (v: unknown, max: number): string | undefined => (typeof v === "string" && v ? v.slice(0, max) : undefined);
 
-/** /leads/123 -> /leads/:id, so the component never carries real ids. */
+/** /leads/123 -> /leads/:id, so the path never carries real ids. */
 const normalizePath = (p: string | undefined): string =>
   (p ?? "/").split("?")[0]!.replace(/\/(?:\d+|[0-9a-f]{8}-[0-9a-f-]{27,}|[0-9a-f]{16,})(?=\/|$)/gi, "/:id");
 
+function sameOrigin(req: Request): boolean {
+  try {
+    const origin = req.headers.get("origin");
+    const host = req.headers.get("host");
+    return !!origin && !!host && new URL(origin).host === host; // "Origin: null" or garbage -> throws -> false
+  } catch {
+    return false;
+  }
+}
+
+/** Reads at most `max` bytes of the body; null when it is larger. */
+async function readCapped(req: Request, max: number): Promise<string | null> {
+  const reader = req.body?.getReader();
+  if (!reader) return "";
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    all.set(c, offset);
+    offset += c.byteLength;
+  }
+  return new TextDecoder().decode(all);
+}
+
 export async function POST(req: Request): Promise<Response> {
-  const origin = req.headers.get("origin");
-  const host = req.headers.get("host");
-  if (!origin || !host || new URL(origin).host !== host) return new NextResponse(null, { status: 403 });
+  if (!sameOrigin(req)) return new NextResponse(null, { status: 403 });
 
   const now = Date.now();
   if (now - windowStart > 60_000) {
@@ -254,8 +345,8 @@ export async function POST(req: Request): Promise<Response> {
   }
   if (++inWindow > PER_MINUTE) return new NextResponse(null, { status: 429 });
 
-  const raw = await req.text();
-  if (raw.length > MAX_BYTES) return new NextResponse(null, { status: 413 });
+  const raw = await readCapped(req, MAX_BYTES);
+  if (raw === null) return new NextResponse(null, { status: 413 });
 
   let data: Record<string, unknown>;
   try {
@@ -265,15 +356,25 @@ export async function POST(req: Request): Promise<Response> {
     return new NextResponse(null, { status: 400 });
   }
 
-  const ref = reportError(new Error(clip(data.message, 300) ?? "Client error"), {
+  const digest = clip(data.digest, 64);
+  // Server-originated error (it has a digest) and already reported by onRequestError: do not report it twice.
+  // The digest is stored in that server event's metadata, so the user can quote it.
+  if (SERVER_HOOK_INSTALLED && digest) return NextResponse.json({ ref: digest }, { headers: { "Cache-Control": "no-store" } });
+
+  const ref = reportEvent({
     service: "web",
-    component: safeComponent(`client:${normalizePath(clip(data.path, 200))}`),
-    metadata: { digest: clip(data.digest, 64), origin: "client-error" },
+    component: "client-error", // one catalog row; the page goes in metadata
+    type: "error",
+    severity: "error",
+    message: clip(data.message, 300) ?? "Client error",
+    metadata: { path: normalizePath(clip(data.path, 200)), origin: "client-error" },
   });
   await flushVigia();
   return NextResponse.json({ ref }, { headers: { "Cache-Control": "no-store" } });
 }
 ```
+
+Register `web` / `client-error` ("Errors caught by browser error screens") in the catalog. If the project already has a client-side reporting helper, point it at this route instead of adding a second one.
 
 Browser helper, `lib/vigia/report-client.ts` (no secrets, safe in client components):
 
@@ -308,14 +409,18 @@ export default function Error({ error, reset }: { error: Error & { digest?: stri
   useEffect(() => {
     void reportClientError(error).then(setRef);
   }, [error]);
-  // ...keep the project's existing UI; show `ref` ("error code: a1b2c3d4") and the reset button
-  return null;
+  // Replace this markup with the project's existing error UI; keep showing `ref` and the retry button.
+  return (
+    <div>
+      <h2>Something went wrong</h2>
+      {ref ? <p>Error code: {ref}</p> : null}
+      <button onClick={reset}>Try again</button>
+    </div>
+  );
 }
 ```
 
 If the project already has `error.tsx` / `global-error.tsx`, edit them in place instead of replacing them. If it has none, create `app/error.tsx` and `app/global-error.tsx` with a minimal, neutral UI using the project's own styles.
-
-The route reports components named `client:<path>` (for example `client:/leads/:id`). Components do not have to be registered to be accepted, but register `web` / `client-error` ("Errors caught by browser error screens") if you prefer a stable name: then pass `component: "client-error"` and move the path into `metadata.path`.
 
 **Server actions and route handlers.** Wrap the work, report unexpected failures, and return a generic message with the `ref`:
 
@@ -325,7 +430,7 @@ import { reportUnexpected } from "@/lib/vigia";
 
 export async function importLeads(formData: FormData) {
   try {
-    // ...the work
+    await runImport(formData); // the action's existing work
   } catch (e) {
     const ref = reportUnexpected(e, { service: "web", component: "import-leads" });
     if (ref === null) throw e; // expected (validation, permission, business rule): the existing handling stays as is
@@ -334,40 +439,66 @@ export async function importLeads(formData: FormData) {
 }
 ```
 
-Adapt it to how the action already reports failures (return value, redirect, throw). Do not change user-visible behavior for expected errors. Same shape in `app/api/**/route.ts` handlers: `catch (e) { reportUnexpected(e, { service: "api", component: "..." }); return NextResponse.json({ error: "internal" }, { status: 500 }); }`.
+Adapt it to how the action already reports failures (return value, redirect, throw). Do not change user-visible behavior for expected errors. Same shape in `app/api/**/route.ts` handlers: `catch (e) { reportUnexpected(e, { service: "api", component: "..." }, { plainErrorsExpected: false }); return NextResponse.json({ error: "internal" }, { status: 500 }); }`.
 
-**Integrations, webhooks, jobs, silent `catch {}`:** same `reportUnexpected` call with the matching component (`bot` / `whatsapp-send`, `cron` / `brevo-sync`). For a provider credential failure use `severity: "critical"`.
+**Integrations, webhooks, jobs, silent `catch {}`:** the same `reportUnexpected` call with the matching component (`bot` / `whatsapp-send`, `cron` / `brevo-sync`) and `{ plainErrorsExpected: false }`. For a provider credential failure use `severity: "critical"`.
 
-### 6b. Next.js 14 (no `after`, no `onRequestError`)
+### 6b. Next.js 14 and 15.0 (no `after`, no `onRequestError`)
 
-`onRequestError` and `after` do not exist before Next.js 15. Server component render errors reach `error.tsx` with their message hidden in production, so rely on explicit `catch` blocks plus the error screens. Use the same files as 6a, with two changes.
+`after` is stable only from Next.js 15.1 and `onRequestError` from 15, so on 14 and 15.0 rely on explicit `catch` blocks plus the error screens (server component render errors reach `error.tsx` with their message hidden in production). Do **not** add dependencies and do **not** create `instrumentation.ts`.
 
-`lib/vigia/index.ts`: replace the `after` import. If `@vercel/functions` is installed (or the human is fine adding it: `npm i @vercel/functions`), use `waitUntil`; otherwise omit `waitUntil` and flush in the `catch` blocks.
+Create `lib/vigia/reporter.ts` and `lib/vigia/classify.ts` as in 6a, and this `lib/vigia/index.ts`:
 
 ```ts
 import "server-only";
-import { waitUntil } from "@vercel/functions"; // delete this line and the waitUntil option if the package is not installed
-import { configureVigia } from "./reporter";
+import { configureVigia, reportError, type VigiaContext } from "./reporter";
+import { isExpectedError, type ClassifyOptions } from "./classify";
 
 configureVigia({
   url: process.env.VIGIA_URL,
   token: process.env.VIGIA_INGEST_TOKEN,
-  environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,
-  release: process.env.VERCEL_GIT_COMMIT_SHA,
-  waitUntil, // omit without @vercel/functions
+  environment: process.env.VIGIA_ENVIRONMENT ?? process.env.VERCEL_ENV ?? process.env.NODE_ENV,
+  release: process.env.VIGIA_RELEASE ?? process.env.VERCEL_GIT_COMMIT_SHA,
 });
-// ...then the same exports and helpers as 6a (isExpectedError, safeComponent, reportUnexpected)
+
+export { reportError, reportEvent, flushVigia } from "./reporter";
+export { IntegrationError, isExpectedError } from "./classify";
+
+export function safeComponent(raw: string): string {
+  const s = raw
+    .replace(/\[+(?:\.\.\.)?([^\]]+)\]+/g, ":$1")
+    .toLowerCase()
+    .replace(/[^a-z0-9._:/-]/g, "-")
+    .replace(/^[^a-z0-9]+/, "")
+    .slice(0, 80);
+  return s || "unknown";
+}
+
+export function reportUnexpected(e: unknown, ctx: VigiaContext, opts?: ClassifyOptions): string | null {
+  return isExpectedError(e, opts) ? null : reportError(e, { ...ctx, component: safeComponent(ctx.component) });
+}
 ```
 
-Without `waitUntil`, `await flushVigia()` in each `catch` after `reportUnexpected(...)` (the send is bounded by the 2 s timeout, so it cannot hang the request). Do the same in `app/api/client-error/route.ts` (it already awaits). Do not create `instrumentation.ts` for `onRequestError`.
+If `@vercel/functions` is **already installed**, add `import { waitUntil } from "@vercel/functions";` and `waitUntil,` inside `configureVigia({...})`. Otherwise leave it out. Either way, `await flushVigia()` right after `reportUnexpected(...)` in every `catch` (the send is bounded by the 2 s timeout, so it cannot hang the request):
+
+```ts
+} catch (e) {
+  const ref = reportUnexpected(e, { service: "web", component: "import-leads" });
+  await flushVigia();
+  // ...same handling as 6a
+}
+```
+
+Add `app/api/client-error/route.ts`, `lib/vigia/report-client.ts` and the `error.tsx` / `global-error.tsx` changes exactly as in 6a, with `const SERVER_HOOK_INSTALLED = false;` in the route (there is no `onRequestError`, so digest-carrying errors are not reported anywhere else).
 
 ### 6c. Supabase Edge Functions (Deno)
 
-Files: `supabase/functions/_shared/reporter.ts` (byte-for-byte copy: `curl -fsSL {{BASE_URL}}/snippets/reporter.ts -o supabase/functions/_shared/reporter.ts`) and `supabase/functions/_shared/vigia.ts`. The reporter reads `VIGIA_URL`, `VIGIA_INGEST_TOKEN` and `VIGIA_ENVIRONMENT` through `Deno.env.get` by itself.
+Files in `supabase/functions/_shared/`: `reporter.ts` (byte-for-byte copy: `curl -fsSL {{BASE_URL}}/snippets/reporter.ts -o supabase/functions/_shared/reporter.ts`), `classify.ts` (the **same** classifier file as above, unchanged) and `vigia.ts`. The reporter reads `VIGIA_URL`, `VIGIA_INGEST_TOKEN`, `VIGIA_ENVIRONMENT` and `VIGIA_RELEASE` through `Deno.env.get` by itself.
 
 ```ts
 // supabase/functions/_shared/vigia.ts
 import { configureVigia, flushVigia, reportError, type VigiaContext } from "./reporter.ts";
+import { isExpectedError } from "./classify.ts";
 
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
 
@@ -379,22 +510,11 @@ configureVigia({
 });
 
 export { flushVigia, reportEvent } from "./reporter.ts";
+export { IntegrationError, isExpectedError } from "./classify.ts";
 
-const NATIVE = ["TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError"];
-const INFRA = ["AbortError", "TimeoutError"];
-
-export function isExpectedError(e: unknown): boolean {
-  if (e && typeof e === "object") {
-    const { name, code, expected } = e as Record<string, unknown>;
-    if (name === "ZodError" || expected === true) return true;
-    if (typeof code === "string" && code) return code.startsWith("23") || ["42501", "P0001", "P0002", "PGRST116"].includes(code);
-  }
-  if (e instanceof Error) return !NATIVE.includes(e.name) && !INFRA.includes(e.name);
-  return false;
-}
-
+/** Edge Functions have no user-facing plain errors: everything but ZodError / expected / expected PG codes is reported. */
 export function reportUnexpected(e: unknown, ctx: VigiaContext): string | null {
-  return isExpectedError(e) ? null : reportError(e, ctx);
+  return isExpectedError(e, { plainErrorsExpected: false }) ? null : reportError(e, ctx);
 }
 
 /** Wraps a Deno.serve handler: unexpected throws are reported, flushed and answered with a 500 carrying the ref. */
@@ -423,30 +543,29 @@ Deno.serve(withVigia("send-reminders", async (req) => {
 }));
 ```
 
-Use `service: "edge"` and one component per function (`send-reminders`, `stripe-webhook`), or the catalog's service names if the project already distinguishes them. Also report from inner `catch` blocks with `reportUnexpected(e, { service: "edge", component: "..." })`. Use `Deno.env.get` for any other variable. Secrets are set per environment (step 4); locally they come from `supabase/functions/.env`.
+Use `service: "edge"` and one component per function (`send-reminders`, `stripe-webhook`), or the catalog's service names if the project already distinguishes them. Also report from inner `catch` blocks with `reportUnexpected(e, { service: "edge", component: "..." })`, and turn provider failures into `IntegrationError` (see the classifier section). Secrets are set per environment (step 4); locally they come from `supabase/functions/.env`.
 
 ### 6d. Generic Node (scripts, workers, bots, Express/Fastify)
 
-Copy the reporter to `src/vigia/reporter.ts` (or the project's lib folder) and call this once at process start, before anything else:
+Copy the reporter to `src/vigia/reporter.ts` and the classifier to `src/vigia/classify.ts` (or the project's lib folder), build a small `reportUnexpected` like the one in 6b, and register the process hooks once at startup, before anything else:
 
 ```ts
 import { configureVigia, flushVigia, reportError } from "./vigia/reporter";
 
-configureVigia({ environment: process.env.NODE_ENV }); // url/token come from VIGIA_URL / VIGIA_INGEST_TOKEN
+configureVigia({ environment: process.env.VIGIA_ENVIRONMENT ?? process.env.NODE_ENV }); // url/token come from VIGIA_URL / VIGIA_INGEST_TOKEN
 
-process.on("uncaughtException", async (err) => {
+process.on("uncaughtException", (err) => {
   reportError(err, { service: "api", component: "process", severity: "critical" });
-  await flushVigia();
-  process.exit(1); // an uncaught exception leaves the process in an unknown state: report, then exit
+  void flushVigia().finally(() => process.exit(1)); // an uncaught exception leaves the process in an unknown state
 });
 
-process.on("unhandledRejection", async (reason) => {
+process.on("unhandledRejection", (reason) => {
   reportError(reason, { service: "api", component: "process" });
-  await flushVigia();
+  void flushVigia().finally(() => process.exit(1)); // keeps Node's default (crash on unhandled rejection)
 });
 ```
 
-Add the same `reportError` + `reportUnexpected`-style rule (copy `isExpectedError` from 6a without the `server-only` import) to request handlers, job runners and the `catch` blocks of integrations. For long-running jobs, `await flushVigia()` before the process exits. Load `.env` the way the project already does (`dotenv`, `--env-file`).
+Registering an `unhandledRejection` listener disables Node's default crash, so these handlers must **preserve the existing behavior**: report and flush, then exit as Node would have. If the project already registers its own handlers (for example to keep a bot alive on purpose), keep its behavior and only add the `reportError` call; never swallow what was previously fatal. Add `reportUnexpected` (with `{ plainErrorsExpected: false }`) to request handlers, job runners and integration `catch` blocks. For long-running jobs, `await flushVigia()` before the process exits. Load `.env` the way the project already does (`dotenv`, `--env-file`).
 
 ## 7. Health endpoint
 
@@ -463,9 +582,10 @@ Next.js example:
 // app/api/health/route.ts
 import { NextResponse } from "next/server";
 
-export const dynamic = "force-dynamic";
-
-export async function GET() {
+// No `dynamic` export (Next.js 16 `cacheComponents` rejects it). Reading the request below makes the handler
+// dynamic on every Next.js version, so the health result is never cached at build time.
+export async function GET(request: Request) {
+  request.headers.get("user-agent");
   const checks: Record<string, { status: "ok" | "degraded" | "down"; detail?: string }> = {};
   try {
     // replace with the project's cheapest database call
@@ -483,6 +603,8 @@ export async function GET() {
 ```
 
 If the project uses `pg_cron`, do not add `pg_net` pings: expose the jobs' last-run status inside this endpoint instead (a SQL function returning each job's last run, evaluated as a `cron` check: `degraded` when a job is overdue, `down` when it keeps failing).
+
+That SQL function needs a **migration**. Create the migration file locally (`supabase migration new health_cron_status`), apply it only to the LOCAL database (`supabase migration up` or `supabase db reset` against the local stack), and **prepare but do not run** the production step (`supabase db push`, or `supabase migration up --linked`): show it to the human with the other production commands from step 4 and run it only after an explicit OK.
 
 Monitor registration (the hub polling this endpoint, provider status pages, job heartbeats) arrives in a later hub version. Check `{{BASE_URL}}/llms.txt` for monitor endpoints; if they are listed, register an HTTP check on `/api/health`; if not, skip it. Do not invent endpoints.
 
@@ -533,11 +655,12 @@ Service / component catalog (these names are the shared convention with the feed
    It answers `{"ref":"…"}`. For Edge Functions or Node, call an endpoint that throws, or add a temporary dev-only path that calls `reportError(new Error("vigia smoke test"), { service, component })`, then remove it.
 3. Read it back: `list_events {project: "<slug>", since: "10m"}` (REST: `GET {{BASE_URL}}/api/v1/events?project=<slug>&since=10m`). Confirm your event is there with the **expected `service` and `component`**, your `ref`, and `environment` `development`.
    - `since` accepts `30m`, `24h`, `7d` or an ISO timestamp. `list_events` is exact; `list_event_groups` counts per hour (window edges round to whole hours), so use `list_events` to verify a fresh event.
-   - Nothing shows up? Check the app's console for `[vigia]` lines (`hub responded 401` = wrong token or the agent token was used; `send failed` = wrong `VIGIA_URL` or network), then that the env file was loaded (restart the dev server after editing it).
+   - Nothing shows up? Check the app's console for `[vigia]` lines (`hub responded 401` = the ingest token is missing, invalid or revoked; `hub responded 403` = the agent token or another wrong token type was used; `send failed` = wrong `VIGIA_URL` or network), then that the env file was loaded (restart the dev server after editing it).
 4. Optionally run `send_test_event {slug}` to confirm the hub path independently.
 5. Remove any temporary dev-only code.
+6. Run the project's own typecheck, lint and build (`npx tsc --noEmit`, `npm run lint`, `npm run build`, or what the project uses) and fix what your changes broke. All must pass before you report.
 
-**Final report to the human** (short): what you instrumented (files and hooks per stack), the service/component catalog you registered, the verification result (the `ref` and what `list_events` returned), and the **pending production commands** from step 4, ready to copy, waiting for their OK.
+**Final report to the human** (short): what you instrumented (files and hooks per stack), the service/component catalog you registered, the verification result (the `ref` and what `list_events` returned), and the **pending production commands** from step 4, ready to copy (env vars, secrets, function deploys and any migration push), waiting for their OK. Also say whether typecheck, lint and build passed.
 
 ## Reference
 

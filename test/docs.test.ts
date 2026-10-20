@@ -22,6 +22,11 @@ describe("agent-facing docs", () => {
       "unhandledRejection",
       "/api/client-error",
       "hour",
+      "class IntegrationError",
+      "plainErrorsExpected",
+      "supabase db push",
+      "never commit on `main`",
+      "VIGIA_ENVIRONMENT=development",
     ])
       expect(md).toContain(s);
     expect(md).not.toContain("{{");
@@ -44,8 +49,15 @@ describe("agent-facing docs", () => {
         "/api/v1/events/{id}",
         "/mcp",
         "/health",
+        "/",
+        "/integrate.md",
+        "/llms.txt",
+        "/snippets/reporter.ts",
+        "/api/v1/openapi.json",
       ]),
     );
+    expect(doc.paths["/api/v1/events"].post.security).toEqual([{ ingestAuth: [] }]);
+    expect(doc.paths["/llms.txt"].get.security).toEqual([]);
     expect(doc.components.securitySchemes.bearerAuth).toMatchObject({ type: "http", scheme: "bearer" });
     const eventBody = doc.paths["/api/v1/events"].post.requestBody.content["application/json"].schema;
     expect(JSON.stringify(eventBody)).toContain("severity");

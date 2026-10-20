@@ -316,5 +316,5 @@ export function reportEvent(ev: VigiaEvent): string {
 
 /** Resolves when every in-flight send has settled. Call before a short-lived process exits. */
 export async function flushVigia(): Promise<void> {
-  while (pending.size > 0) await Promise.allSettled([...pending]);
+  while (pending.size > 0) await Promise.allSettled(Array.from(pending));
 }
