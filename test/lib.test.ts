@@ -1,0 +1,110 @@
+import { describe, expect, it } from "vitest";
+import { ApiError } from "../src/http/errors";
+import { fingerprint, normalizeMessage } from "../src/lib/fingerprint";
+import { cleanMetadata, redactText } from "../src/lib/redact";
+import { generateIngestToken, newId, safeEqual, sha256Hex, shortRef } from "../src/lib/tokens";
+import { hourBucket, minuteBucket, parseWindow } from "../src/lib/time";
+
+describe("redaction", () => {
+  it("redacts emails and digit runs but keeps scoped packages and dates", () => {
+    expect(redactText("mail juan.perez@gmail.com tel +54 9 221 555-1234 dni 30.123.456")).toBe(
+      "mail [email] tel [num] dni [num]",
+    );
+    expect(redactText("at f (/app/node_modules/@supabase/auth-js/dist/main.js:12:7)")).toContain("@supabase/auth-js");
+    expect(redactText("failed at 2026-10-20T16:09:42Z")).toBe("failed at 2026-10-20T16:09:42Z");
+  });
+
+  it("cleans metadata", () => {
+    expect(
+      cleanMetadata({
+        phone: "1",
+        wa_id: "5492215551234",
+        waMessageId: "wamid.HBgN5492215551234",
+        path: "/x",
+        n: 3,
+        nested: { email: "a@b.co" },
+      }),
+    ).toEqual({
+      phone: "[redacted]",
+      wa_id: "[redacted]",
+      waMessageId: "wamid.HBgN5492215551234",
+      path: "/x",
+      n: 3,
+      nested: '{"email":"[email]"}',
+    });
+    expect(cleanMetadata("nope")).toEqual({});
+    expect(cleanMetadata(null)).toEqual({});
+    expect(cleanMetadata({ a: undefined, b: null, c: true })).toEqual({ b: null, c: true });
+  });
+
+  it("caps metadata size and string length", () => {
+    const big = cleanMetadata(Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`k${i}`, "x".repeat(300)])));
+    expect(JSON.stringify(big).length).toBeLessThanOrEqual(4096);
+    expect(big._truncated).toBe(true);
+    expect((cleanMetadata({ s: "y".repeat(1000) }).s as string).length).toBe(300);
+  });
+});
+
+describe("fingerprint", () => {
+  it("normalizes volatile parts", () => {
+    expect(normalizeMessage("Lead 3f2a9c1e-1111-2222-3333-444455556666 failed after 1200 ms (a1b2c3d4e5)")).toBe(
+      "Lead <uuid> failed after <n> ms (<hex>)",
+    );
+    expect(normalizeMessage("  connection   refused  ")).toBe("connection refused");
+  });
+
+  it("is stable across volatile values and sensitive to identity", async () => {
+    const base = { projectId: "prj_1", environment: "production", service: "bot", component: "send", type: "error" };
+    expect(await fingerprint({ ...base, message: "timeout after 1200 ms" })).toBe(
+      await fingerprint({ ...base, message: "timeout after 900 ms" }),
+    );
+    expect(await fingerprint({ ...base, message: "x" })).not.toBe(
+      await fingerprint({ ...base, environment: "development", message: "x" }),
+    );
+    expect(await fingerprint({ ...base, message: "x" })).toMatch(/^[0-9a-f]{16}$/);
+    expect(await fingerprint({ ...base, environment: null, message: "x" })).toMatch(/^[0-9a-f]{16}$/);
+  });
+});
+
+describe("time", () => {
+  const now = new Date("2026-10-20T12:00:00Z");
+  it("parses windows", () => {
+    expect(parseWindow("24h", undefined, now)).toEqual({
+      since: "2026-10-19T12:00:00.000Z",
+      until: "2026-10-20T12:00:00.000Z",
+      hours: 24,
+    });
+    expect(parseWindow(undefined, undefined, now).hours).toBe(24);
+    expect(parseWindow("7d", undefined, now).hours).toBe(168);
+    expect(parseWindow("30m", undefined, now).since).toBe("2026-10-20T11:30:00.000Z");
+    expect(parseWindow("2026-10-20T00:00:00Z", undefined, now).hours).toBe(12);
+  });
+  it("rejects invalid windows", () => {
+    expect(() => parseWindow("yesterday")).toThrow(ApiError);
+    expect(() => parseWindow("91d", undefined, now)).toThrow(ApiError);
+    try {
+      parseWindow("24h", "nonsense", now);
+      expect.unreachable();
+    } catch (e) {
+      expect((e as ApiError).status).toBe(422);
+      expect((e as ApiError).code).toBe("invalid_field");
+      expect((e as ApiError).extra?.field).toBe("until");
+      expect((e as ApiError).message).toContain('"7d"');
+    }
+  });
+  it("buckets", () => {
+    expect(hourBucket("2026-10-20T16:09:42.000Z")).toBe("2026-10-20T16");
+    expect(minuteBucket("2026-10-20T16:09:42.000Z")).toBe("2026-10-20T16:09");
+  });
+});
+
+describe("tokens", () => {
+  it("generates ids and tokens", async () => {
+    expect(generateIngestToken()).toMatch(/^vgi_[A-Za-z0-9_-]{43}$/);
+    expect(newId("prj")).toMatch(/^prj_[0-9a-f]{32}$/);
+    expect(shortRef()).toMatch(/^[0-9a-f]{8}$/);
+    expect(await sha256Hex("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    expect(await safeEqual("abc", "abc")).toBe(true);
+    expect(await safeEqual("abc", "abd")).toBe(false);
+  });
+});
