@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { REPORTER_TS } from "../src/generated/content";
-import { configureVigia, cutAndRedact, flushVigia, reportError, reportEvent } from "../snippets/reporter";
+import { MAX_MESSAGE_CHARS, MAX_PENDING_SENDS, MAX_STACK_CHARS, configureVigia, cutAndRedact, flushVigia, reportError, reportEvent } from "../snippets/reporter";
+import * as limits from "../src/config";
 import { api } from "./helpers";
 
 const realFetch = globalThis.fetch;
@@ -152,5 +153,52 @@ describe("reporter snippet", () => {
     expect(await (await api("/snippets/reporter.ts")).text()).toBe(REPORTER_TS);
     expect(REPORTER_TS).toContain("export function reportError");
     expect(REPORTER_TS).not.toMatch(/^\s*import\s/m);
+  });
+
+  it("tolerates a waitUntil that rejects, and still sends", async () => {
+    const f = vi.fn(async () => new Response("{}", { status: 202 }));
+    globalThis.fetch = f as never;
+    configureVigia({
+      url: "https://hub.test",
+      token: "vgi_x",
+      waitUntil: async () => {
+        throw new Error("x");
+      },
+    });
+    reportError(new Error("a"), ctx);
+    await flushVigia();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it("caps in-flight sends and recovers after flush", async () => {
+    globalThis.fetch = vi.fn((_u, init) => new Promise((_r, rej) => init.signal.addEventListener("abort", () => rej(new DOMException("t", "TimeoutError"))))) as never;
+    configureVigia({ url: "https://hub.test", token: "vgi_x", timeoutMs: 30 });
+    for (let i = 0; i < 60; i++) reportError(new Error(`e${i}`), ctx);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(MAX_PENDING_SENDS);
+    expect(errSpy.mock.calls.filter((c) => String(c[0]).startsWith("[vigia] {")).length).toBe(60);
+    await flushVigia();
+    const f = vi.fn(async () => new Response("{}", { status: 202 }));
+    globalThis.fetch = f as never;
+    reportError(new Error("again"), ctx);
+    await flushVigia();
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns the same ref for a repeated error even when delivery threw", () => {
+    const meta = {
+      get bad(): string {
+        throw new Error("getter");
+      },
+    };
+    const e = new Error("x");
+    const r1 = reportError(e, { ...ctx, metadata: meta });
+    expect(r1).toMatch(/^[0-9a-f]{8}$/);
+    expect(reportError(e, ctx)).toBe(r1);
+  });
+
+  it("keeps its length limits in sync with the hub", () => {
+    expect(MAX_MESSAGE_CHARS).toBe(limits.MAX_MESSAGE_CHARS);
+    expect(MAX_STACK_CHARS).toBe(limits.MAX_STACK_CHARS);
   });
 });

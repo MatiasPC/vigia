@@ -141,8 +141,10 @@ export interface VigiaEvent {
   metadata?: Record<string, unknown>;
 }
 
-const MAX_MESSAGE_CHARS = 1024;
-const MAX_STACK_CHARS = 16384;
+export const MAX_MESSAGE_CHARS = 1024;
+export const MAX_STACK_CHARS = 16384;
+/** In-flight sends allowed at once; past this, events are only logged to the console. */
+export const MAX_PENDING_SENDS = 50;
 const DEFAULT_TIMEOUT_MS = 2000;
 
 let config: VigiaConfig = {};
@@ -223,7 +225,7 @@ async function post(url: string, token: string, body: string, timeoutMs: number)
       signal: timeoutSignal(timeoutMs),
     });
     try {
-      void res.body?.cancel();
+      res.body?.cancel().catch(() => {});
     } catch {
       // body already consumed
     }
@@ -249,7 +251,7 @@ function deliver(
   }
   const url = config.url ?? envVar("VIGIA_URL");
   const token = config.token ?? envVar("VIGIA_INGEST_TOKEN");
-  if (!url || !token) return;
+  if (!url || !token || pending.size >= MAX_PENDING_SENDS) return;
   const payload = {
     service: ev.service,
     component: ev.component,
@@ -267,7 +269,10 @@ function deliver(
   const send: Promise<void> = post(url, token, JSON.stringify(payload), timeoutMs).finally(() => pending.delete(send));
   pending.add(send);
   try {
-    config.waitUntil?.(send);
+    const r: unknown = config.waitUntil?.(send);
+    if (r !== null && typeof r === "object" && typeof (r as { then?: unknown }).then === "function") {
+      (r as PromiseLike<unknown>).then(undefined, () => {});
+    }
   } catch {
     // no request context to extend: the promise is still tracked by flushVigia
   }
@@ -275,22 +280,23 @@ function deliver(
 
 /** Reports a caught error. Returns a short ref to show the user; never throws. */
 export function reportError(error: unknown, ctx: VigiaContext): string {
+  let ref: string | undefined;
   try {
     if (error !== null && typeof error === "object") {
       const seen = reported.get(error);
       if (seen) return seen;
     }
-    const ref = newRef();
+    ref = newRef();
     if (error !== null && typeof error === "object") reported.set(error, ref);
     const { message, stack } = describeError(error);
     deliver(
       { service: ctx.service, component: ctx.component, type: "error", severity: ctx.severity ?? "error", message, stack, metadata: ctx.metadata },
       ref,
     );
-    return ref;
   } catch {
-    return newRef();
+    // delivery must never surface to the caller; the ref was already assigned
   }
+  return ref ?? newRef();
 }
 
 /** Reports an event without an error object (a log line or a handled failure). Never throws. */
