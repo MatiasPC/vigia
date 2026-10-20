@@ -1,6 +1,6 @@
 # Vigía — salud de proyectos, pensada para agentes · Diseño
 
-> Fecha: 2026-10-20 · Estado: borrador para aprobación
+> Fecha: 2026-10-20 · Estado: **aprobado** (2026-10-20)
 > "Vigía" es nombre provisorio (decisión mía; se cambia sin costo).
 > Convención del documento: **[Decidido]** = lo dijo el desarrollador · **[Mi decisión]** = lo resolví yo y puede cambiarse · **[Builder]** = queda librado a quien construya.
 
@@ -104,7 +104,7 @@ Orden **[Decidido]** sobre la lista original, quitando el feedback:
 apps cliente ──(token de ingesta)──► POST /api/v1/events, /api/v1/heartbeats/:name
 agente de código ──(token de agente)──► MCP /mcp  ·  REST /api/v1/*  ·  GET /integrate.md
 agente diario ──(token de agente)──► GET /api/v1/digest  ──► informe por mail a Matías
-Cron Trigger (cada 5 min) ──► corre monitores vencidos · evalúa heartbeats · purga retención
+Cron Trigger (cada 30 min) ──► corre monitores · evalúa heartbeats · purga retención (1 vez por día)
 ```
 
 ### Autenticación: dos tipos de token [Mi decisión]
@@ -223,7 +223,7 @@ El contrato ya está implementado del lado cliente en adp (rama `feat/F4.2-obser
 ### 8.3 Monitores (token de agente) — prioridad 3
 
 - CRUD en `/api/v1/monitors`, más `POST /api/v1/monitors/:id/check` (correr ahora) y `GET /api/v1/monitors/:id/results`.
-- Un único Cron Trigger cada 5 min corre los monitores vencidos según su `interval_seconds`. Por defecto, 10 min para http y 15 min para status pages **[Mi decisión]**.
+- Un único Cron Trigger **cada 30 min [Decidido]** corre los monitores vencidos según su `interval_seconds` (por defecto 30 min, y no se admiten intervalos menores). Pocos chequeos, cuota sobrada.
 
 **`http_check`**
 - Config: `{url, method, expected_status, timeout_ms, keyword?, json_status_path?}`.
@@ -241,7 +241,7 @@ El contrato ya está implementado del lado cliente en adp (rama `feat/F4.2-obser
 - **El primer ping crea el monitor solo.** Cero configuración manual.
 - Pasa a `down` si `ahora > último_ping + every + grace`.
 
-**Anti-parpadeo [Mi decisión]:** un monitor pasa a `down` recién después de 2 fallas seguidas.
+**Anti-parpadeo [Mi decisión]:** si un chequeo falla, se reintenta una vez en la misma corrida (a los ~5 s) y recién si vuelve a fallar el monitor pasa a `down`. Con chequeos cada 30 min, esperar a la siguiente corrida demoraría el aviso una hora.
 
 ### 8.4 Notificaciones urgentes — prioridad 4, solo si 1–2 están sólidos
 
