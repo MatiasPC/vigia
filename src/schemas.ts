@@ -24,7 +24,12 @@ function nameSchema(what: string) {
 export const serviceName = nameSchema("service");
 export const componentName = nameSchema("component");
 
-const optionalUrl = z.url({ error: "must be a full URL, e.g. 'https://example.com'" });
+function httpUrl(what: string) {
+  const message = `${what} must be an http(s) URL, e.g. 'https://adp-crm.vercel.app'`;
+  return z.url({ error: message }).refine((u) => /^https?:\/\//i.test(u), { error: message });
+}
+const projectUrl = httpUrl("url");
+const repoUrl = httpUrl("repo_url");
 
 export const ProjectCreate = z.object({
   slug: z
@@ -32,15 +37,15 @@ export const ProjectCreate = z.object({
     .regex(/^[a-z0-9][a-z0-9-]{1,39}$/, "slug must be lowercase letters, digits and dashes, e.g. 'adp' or 'turnos-medicos'"),
   name: z.string().trim().min(1, "name is required, e.g. 'ADP CRM'").max(100),
   description: z.string().max(500).optional(),
-  url: optionalUrl.optional(),
-  repo_url: optionalUrl.optional(),
+  url: projectUrl.optional(),
+  repo_url: repoUrl.optional(),
 });
 
 export const ProjectPatch = z.object({
   name: z.string().trim().min(1).max(100).optional(),
   description: z.string().max(500).nullable().optional(),
-  url: optionalUrl.nullable().optional(),
-  repo_url: optionalUrl.nullable().optional(),
+  url: projectUrl.nullable().optional(),
+  repo_url: repoUrl.nullable().optional(),
 });
 
 export const TokenCreate = z.object({
@@ -61,4 +66,8 @@ export const ComponentsUpsert = z.object({
   components: z.array(ComponentInput).min(1, "send at least one component").max(MAX_COMPONENTS_PER_UPSERT),
 });
 
-export const ComponentKey = z.object({ service: serviceName, component: componentName });
+const KEY_REQUIRED = "service and component query params are required, e.g. ?service=web&component=home";
+export const ComponentKey = z.object({
+  service: z.string({ error: KEY_REQUIRED }).pipe(serviceName),
+  component: z.string({ error: KEY_REQUIRED }).pipe(componentName),
+});

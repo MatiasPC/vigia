@@ -146,7 +146,11 @@ export async function findProjectByIngestToken(
   const { token_id, token_last_used, ...project } = row;
   const nowMs = Date.now();
   if (!token_last_used || nowMs - Date.parse(token_last_used) >= TOUCH_INTERVAL_MS) {
-    await db.prepare("UPDATE ingest_tokens SET last_used_at = ? WHERE id = ?").bind(new Date(nowMs).toISOString(), token_id).run();
+    try {
+      await db.prepare("UPDATE ingest_tokens SET last_used_at = ? WHERE id = ?").bind(new Date(nowMs).toISOString(), token_id).run();
+    } catch (e) {
+      console.error("token_touch_failed", e); // best-effort bookkeeping; never fail the request
+    }
   }
   return { project, tokenId: token_id };
 }

@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { ensureComponentStmts, listComponents } from "../src/services/components";
-import { requireProjectRow } from "../src/services/projects";
+import { findProjectByIngestToken, requireProjectRow } from "../src/services/projects";
 import { sha256Hex } from "../src/lib/tokens";
 import { AGENT_TOKEN, api } from "./helpers";
 
@@ -114,7 +114,11 @@ describe("projects", () => {
     const again = await agent("/api/v1/projects/adp/components?service=web&component=home", "DELETE");
     expect(again.status).toBe(404);
     expect(((await again.json()) as any).error.code).toBe("component_not_found");
-    expect((await agent("/api/v1/projects/adp/components?service=web", "DELETE")).status).toBe(422);
+    const noKey = await agent("/api/v1/projects/adp/components?service=web", "DELETE");
+    expect(noKey.status).toBe(422);
+    const ne = ((await noKey.json()) as any).error;
+    expect(ne.field).toBe("component");
+    expect(ne.message).toContain("?service=web&component=home");
   });
 
   it("issues and revokes extra tokens", async () => {
@@ -158,5 +162,53 @@ describe("projects", () => {
     expect(list).toHaveLength(2);
     expect(list.find((c) => c.component === "home")).toMatchObject({ documented: true, description: "Home page", paths: ["x"] });
     expect(list.find((c) => c.component === "new")).toMatchObject({ documented: false, description: null, paths: [] });
+  });
+
+  it("rejects non-http(s) urls", async () => {
+    for (const field of ["url", "repo_url"]) {
+      const r = await agent("/api/v1/projects", "POST", { slug: "adp", name: "x", [field]: "javascript:alert(1)" });
+      expect(r.status).toBe(422);
+      const e = ((await r.json()) as any).error;
+      expect(e.field).toBe(field);
+      expect(e.message).toContain("http(s)");
+    }
+    expect((await agent("/api/v1/projects", "POST", { slug: "adp", name: "x", url: "data:text/html,hi" })).status).toBe(422);
+  });
+
+  describe("findProjectByIngestToken", () => {
+    const lastUsed = async (id: string) =>
+      (await env.DB.prepare("SELECT last_used_at FROM ingest_tokens WHERE id = ?").bind(id).first<{ last_used_at: string | null }>())!.last_used_at;
+
+    it("resolves a valid token to its project and token id", async () => {
+      const b = (await (await mk()).json()) as any;
+      const found = await findProjectByIngestToken(env.DB, b.ingest_token.token);
+      expect(found!.tokenId).toBe(b.ingest_token.id);
+      expect(found!.project.slug).toBe("adp");
+      expect(found!.project.id).toEqual(expect.stringMatching(/^prj_/));
+    });
+
+    it("returns null for unknown and revoked tokens", async () => {
+      const b = (await (await mk()).json()) as any;
+      expect(await findProjectByIngestToken(env.DB, "vgi_" + "z".repeat(43))).toBeNull();
+      await agent(`/api/v1/projects/adp/tokens/${b.ingest_token.id}`, "DELETE");
+      expect(await findProjectByIngestToken(env.DB, b.ingest_token.token)).toBeNull();
+    });
+
+    it("touches last_used_at at most once per hour", async () => {
+      const b = (await (await mk()).json()) as any;
+      const { id, token } = b.ingest_token;
+      expect(await lastUsed(id)).toBeNull();
+      await findProjectByIngestToken(env.DB, token);
+      const first = await lastUsed(id);
+      expect(first).toEqual(expect.any(String));
+      await findProjectByIngestToken(env.DB, token);
+      expect(await lastUsed(id)).toBe(first);
+      const old = new Date(Date.now() - 2 * 3600_000).toISOString();
+      await env.DB.prepare("UPDATE ingest_tokens SET last_used_at = ? WHERE id = ?").bind(old, id).run();
+      await findProjectByIngestToken(env.DB, token);
+      const updated = await lastUsed(id);
+      expect(updated).not.toBe(old);
+      expect(Date.parse(updated!)).toBeGreaterThan(Date.parse(old));
+    });
   });
 });
