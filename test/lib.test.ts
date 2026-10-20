@@ -30,11 +30,34 @@ describe("redaction", () => {
       waMessageId: "wamid.HBgN5492215551234",
       path: "/x",
       n: 3,
-      nested: '{"email":"[email]"}',
+      nested: '{"email":"[redacted]"}',
     });
     expect(cleanMetadata("nope")).toEqual({});
     expect(cleanMetadata(null)).toEqual({});
     expect(cleanMetadata({ a: undefined, b: null, c: true })).toEqual({ b: null, c: true });
+  });
+
+  it("masks sensitive keys inside nested values", () => {
+    const m = cleanMetadata({ headers: { authorization: "Bearer abc", password: "hunter2", ok: "fine" }, list: [{ phone: "221 555" }] });
+    expect(m.headers).toBe('{"authorization":"[redacted]","password":"[redacted]","ok":"fine"}');
+    expect(m.list).toBe('[{"phone":"[redacted]"}]');
+  });
+
+  it("keeps the date but redacts digits after it", () => {
+    expect(redactText("2026-10-20 5491155551234")).toBe("2026-10-20 [num]");
+  });
+
+  it("anchors the id-like key exemption", () => {
+    expect(cleanMetadata({ paid: "5491155551234", valid: "5491155551234", android: "5491155551234" })).toEqual({
+      paid: "[num]",
+      valid: "[num]",
+      android: "[num]",
+    });
+    expect(cleanMetadata({ user_id: "5491155551234", fbtraceId: "5491155551234", id: "5491155551234" })).toEqual({
+      user_id: "5491155551234",
+      fbtraceId: "5491155551234",
+      id: "5491155551234",
+    });
   });
 
   it("caps metadata size and string length", () => {
@@ -82,6 +105,8 @@ describe("time", () => {
   it("rejects invalid windows", () => {
     expect(() => parseWindow("yesterday")).toThrow(ApiError);
     expect(() => parseWindow("91d", undefined, now)).toThrow(ApiError);
+    expect(() => parseWindow("99999999999d", undefined, now)).toThrow(ApiError);
+    expect(() => parseWindow("24h", "99999999999d", now)).toThrow(ApiError);
     try {
       parseWindow("24h", "nonsense", now);
       expect.unreachable();

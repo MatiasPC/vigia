@@ -7,14 +7,40 @@ const DIGITS_RE = /\+?\d(?:[\s().-]?\d){6,}/g;
 const DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}/;
 const SENSITIVE_KEY_RE =
   /(passw|secret|token|api[-_]?key|authorization|cookie|e-?mail|phone|celular|tel[eé]fono|dni|cuit|cuil|wa_?id|^to$|^from$|^body$|^text$|^content$|^caption$|^message_?(text|body)$)/i;
-const ID_LIKE_KEY_RE = /(id|ref|sha|digest|release|version|fingerprint)$/i;
+// Identifier-like keys keep their digits: the bare word, `<x>_id` / `<x>-id`, or camelCase `<x>Id`.
+const ID_WORD_RE = /^(?:id|ref|sha|digest|release|version|fingerprint)$|[_-](?:id|ref|sha|digest|release|version|fingerprint)$/i;
+const ID_CAMEL_RE = /(?:Id|Ref|Sha|Digest|Release|Version|Fingerprint)$/;
+const MAX_DEPTH = 6;
 const MAX_VALUE_CHARS = 300;
 const MAX_META_BYTES = 4096;
 
+function isIdLikeKey(key: string): boolean {
+  return ID_WORD_RE.test(key) || ID_CAMEL_RE.test(key);
+}
+
+function redactDigits(text: string): string {
+  return text.replace(DIGITS_RE, (m) =>
+    // Keep only the 10-char date; whatever follows it is still checked for phone-like runs.
+    DATE_PREFIX_RE.test(m) ? m.slice(0, 10) + redactDigits(m.slice(10)) : "[num]",
+  );
+}
+
 function redact(text: string, skipDigits: boolean): string {
   const noEmail = text.replace(EMAIL_RE, "[email]");
-  if (skipDigits) return noEmail;
-  return noEmail.replace(DIGITS_RE, (m) => (DATE_PREFIX_RE.test(m) ? m : "[num]"));
+  return skipDigits ? noEmail : redactDigits(noEmail);
+}
+
+// Walks nested values so sensitive keys deep inside objects/arrays are masked before stringifying.
+function sanitizeNested(value: unknown, key: string, depth: number): unknown {
+  if (typeof value === "string") return redact(value, isIdLikeKey(key));
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= MAX_DEPTH) return "[truncated]";
+  if (Array.isArray(value)) return value.map((v) => sanitizeNested(v, key, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    out[k] = SENSITIVE_KEY_RE.test(k) ? "[redacted]" : sanitizeNested(v, k, depth + 1);
+  }
+  return out;
 }
 
 /** Masks emails and long digit runs (phones, ids). ISO dates are kept. */
@@ -44,12 +70,12 @@ export function cleanMetadata(meta: unknown): Record<string, string | number | b
     if (typeof value === "string") str = value;
     else {
       try {
-        str = JSON.stringify(value) ?? "";
+        str = JSON.stringify(sanitizeNested(value, key, 0)) ?? "";
       } catch {
         str = "[unserializable]";
       }
     }
-    out[key] = redact(str, ID_LIKE_KEY_RE.test(key)).slice(0, MAX_VALUE_CHARS);
+    out[key] = redact(str, isIdLikeKey(key)).slice(0, MAX_VALUE_CHARS);
   }
   if (byteLength(JSON.stringify(out)) <= MAX_META_BYTES) return out;
   const keys = Object.keys(out);

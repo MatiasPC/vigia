@@ -10,7 +10,11 @@ function invalid(field: "since" | "until", value: string): ApiError {
 
 function parseInstant(field: "since" | "until", value: string, now: Date): Date {
   const rel = /^(\d+)([mhd])$/.exec(value);
-  if (rel) return new Date(now.getTime() - Number(rel[1]) * UNIT_MS[rel[2]!]!);
+  if (rel) {
+    const d = new Date(now.getTime() - Number(rel[1]) * UNIT_MS[rel[2]!]!);
+    if (Number.isNaN(d.getTime())) throw invalid(field, value);
+    return d;
+  }
   if (/^\d{4}-\d{2}-\d{2}/.test(value)) {
     const d = new Date(value);
     if (!Number.isNaN(d.getTime())) return d;
