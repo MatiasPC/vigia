@@ -8,7 +8,7 @@
     {
       "binding": "DB",
       "database_name": "vigia",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "b14110ce-c288-45a4-800e-6760680b15de",
       "migrations_dir": "migrations"
     }
   ],
