@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { AGENT_TOKEN, api, resetDb } from "./helpers";
 
@@ -88,6 +89,45 @@ describe("event queries", () => {
     expect(g.groups).toHaveLength(2);
     expect(g.truncated).toBe(true);
     expect(g.total_in_window).toBe(3);
+  });
+
+  it("returns top-N groups ordered by severity then count, with exact totals", async () => {
+    const words = Array.from({ length: 30 }, (_, i) => `${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}word`);
+    const events: unknown[] = [];
+    words.forEach((w, i) => {
+      for (let n = 0; n <= i % 4; n++) events.push({ ...base, message: `${w} exploded`, severity: i === 7 ? "critical" : "error", occurred_at: ago(1) });
+    });
+    const expectedTotal = events.length;
+    await seed(tok, events.slice(0, 50));
+    await seed(tok, events.slice(50));
+    const g = await json(await agent("/api/v1/events/groups?project=adp&limit=5"));
+    expect(g.groups).toHaveLength(5);
+    expect(g.truncated).toBe(true);
+    expect(g.total_in_window).toBe(expectedTotal);
+    expect(g.groups[0].severity_max).toBe("critical");
+    const counts = g.groups.slice(1).map((x: any) => x.count_in_window);
+    expect(counts).toEqual([...counts].sort((a, b) => b - a));
+    expect(counts[0]).toBe(4);
+  });
+
+  it("takes the representative row and last_seen from within the window", async () => {
+    await seed(tok, [{ ...base, message: "old text 1", occurred_at: ago(30) }]);
+    await seed(tok, [{ ...base, message: "old text 2", occurred_at: ago(2) }]);
+    const until = ago(20);
+    const g = await json(await agent(`/api/v1/events/groups?project=adp&since=48h&until=${until}`));
+    expect(g.groups).toHaveLength(1);
+    expect(g.groups[0].message).toBe("old text 1");
+    expect(g.groups[0].count_in_window).toBe(1);
+    expect(g.groups[0].last_seen <= until).toBe(true);
+  });
+
+  it("scans event_counters via the (project_id, hour) index with and without a project", async () => {
+    const plan = async (sql: string, ...args: string[]) =>
+      (await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind(...args).all<{ detail: string }>()).results.map((r) => r.detail);
+    const withProject = await plan("SELECT fingerprint FROM event_counters WHERE hour >= ? AND hour <= ? AND project_id = ?", "a", "b", "x");
+    const noProject = await plan("SELECT fingerprint FROM event_counters WHERE hour >= ? AND hour <= ? AND project_id IN (SELECT id FROM projects)", "a", "b");
+    expect(withProject.join()).toContain("event_counters_project_hour");
+    expect(noProject.join()).toContain("event_counters_project_hour");
   });
 
   it("test-event goes through ingest and is queryable", async () => {

@@ -49,6 +49,8 @@ interface GroupRow {
   paths: string | null;
   documented: number | null;
   sample_event_id: string | null;
+  total: number;
+  ngroups: number;
 }
 
 function parsePaths(raw: string | null): string[] {
@@ -73,6 +75,9 @@ export async function listGroups(db: D1Database, q: GroupsQueryInput): Promise<G
   if (q.project !== undefined) {
     filter.push("project_id = ?");
     filterArgs.push((await requireProjectRow(db, q.project)).id);
+  } else {
+    // Keeps the (project_id, hour) index in play when no project is given.
+    filter.push("project_id IN (SELECT id FROM projects)");
   }
   for (const key of ["service", "component", "environment"] as const) {
     const v = q[key];
@@ -84,38 +89,38 @@ export async function listGroups(db: D1Database, q: GroupsQueryInput): Promise<G
   const and = filter.map((f) => ` AND ${f}`).join("");
   const limit = q.limit ?? DEFAULT_LIMIT;
 
-  const totalRow = await db
-    .prepare(`SELECT COALESCE(SUM(count), 0) AS n FROM event_counters WHERE hour >= ? AND hour <= ?${and}`)
-    .bind(lo, hi, ...filterArgs)
-    .first<{ n: number }>();
-
+  // One pass over the window rows: per-fingerprint totals, then window aggregates (total, group count)
+  // computed before LIMIT, so the correlated subqueries below run for at most `limit` fingerprints.
   const { results } = await db
     .prepare(
-      `WITH win AS (
+      `WITH agg AS (
          SELECT fingerprint, SUM(count) AS cnt, MAX(severity_rank) AS sev
          FROM event_counters WHERE hour >= ? AND hour <= ?${and}
          GROUP BY fingerprint
+       ),
+       win AS (
+         SELECT fingerprint, cnt, sev, SUM(cnt) OVER () AS total, COUNT(*) OVER () AS ngroups
+         FROM agg ORDER BY sev DESC, cnt DESC, fingerprint LIMIT ?
        )
        SELECT w.fingerprint, p.slug AS project, l.service, l.component, l.type, l.environment, l.message,
-         w.sev AS severity_rank, w.cnt AS count_in_window,
+         w.sev AS severity_rank, w.cnt AS count_in_window, w.total, w.ngroups,
          (SELECT COALESCE(SUM(count), 0) FROM event_counters pc
             WHERE pc.fingerprint = w.fingerprint AND pc.hour >= ? AND pc.hour < ?) AS count_prev_window,
-         (SELECT MIN(first_at) FROM event_counters a WHERE a.fingerprint = w.fingerprint) AS first_seen,
+         (SELECT first_at FROM event_counters a WHERE a.fingerprint = w.fingerprint ORDER BY hour ASC LIMIT 1) AS first_seen,
          l.last_at AS last_seen,
          cm.description, cm.paths, cm.documented,
          (SELECT id FROM events ev WHERE ev.fingerprint = w.fingerprint ORDER BY ev.occurred_at DESC, ev.id DESC LIMIT 1) AS sample_event_id
        FROM win w
        JOIN event_counters l ON l.fingerprint = w.fingerprint
-         AND l.hour = (SELECT MAX(hour) FROM event_counters m WHERE m.fingerprint = w.fingerprint)
+         AND l.hour = (SELECT MAX(hour) FROM event_counters m WHERE m.fingerprint = w.fingerprint AND m.hour <= ?)
        JOIN projects p ON p.id = l.project_id
        LEFT JOIN components cm ON cm.project_id = l.project_id AND cm.service = l.service AND cm.component = l.component
-       ORDER BY w.sev DESC, w.cnt DESC, w.fingerprint
-       LIMIT ?`,
+       ORDER BY w.sev DESC, w.cnt DESC, w.fingerprint`,
     )
-    .bind(lo, hi, ...filterArgs, prevLo, lo, limit + 1)
+    .bind(lo, hi, ...filterArgs, limit, prevLo, lo, hi)
     .all<GroupRow>();
 
-  const groups: Group[] = results.slice(0, limit).map((r) => ({
+  const groups: Group[] = results.map((r) => ({
     fingerprint: r.fingerprint,
     project: r.project,
     service: r.service,
@@ -137,8 +142,8 @@ export async function listGroups(db: D1Database, q: GroupsQueryInput): Promise<G
 
   return {
     window: { ...window, granularity: "hour" },
-    total_in_window: totalRow?.n ?? 0,
-    truncated: results.length > limit,
+    total_in_window: results[0]?.total ?? 0,
+    truncated: (results[0]?.ngroups ?? 0) > limit,
     groups,
   };
 }
