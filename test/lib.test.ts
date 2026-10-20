@@ -183,4 +183,16 @@ describe("normalizeEventName", () => {
     expect(normalizeEventName("x".repeat(200))).toHaveLength(80);
     expect(normalizeEventName("!!!")).toBe("");
   });
+
+  it("strips a dash left by the 80-char cut", () => {
+    expect(normalizeEventName("a".repeat(79) + "-b")).toBe("a".repeat(79));
+  });
+
+  it("runs in linear time on hostile 100 KB names", () => {
+    for (const bad of ["a" + "-".repeat(100_000) + "x", "/(".repeat(50_000), "[[...".repeat(20_000), "(".repeat(100_000), "a" + "!".repeat(100_000)]) {
+      const t = performance.now();
+      normalizeEventName(bad);
+      expect(performance.now() - t).toBeLessThan(50);
+    }
+  });
 });

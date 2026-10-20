@@ -114,7 +114,7 @@ mkdir -p lib/vigia && curl -fsSL {{BASE_URL}}/snippets/reporter.ts -o lib/vigia/
 | Export | Use |
 | --- | --- |
 | `configureVigia({ url, token, environment, release, waitUntil, timeoutMs, log })` | Optional config. Unset fields fall back to `VIGIA_URL`, `VIGIA_INGEST_TOKEN`, `VIGIA_ENVIRONMENT` / `VERCEL_ENV` / `NODE_ENV`, `VIGIA_RELEASE` / `VERCEL_GIT_COMMIT_SHA`. |
-| `reportError(error, { service, component, severity?, metadata?, ref? }): string` | Reports an error and returns a short `ref` (8 hex chars) you can show to a user. Pass `ref` (1-64 chars of `A-Z a-z 0-9 _ -`) to reuse an id your own error helper already made; it becomes the event's `ref` and the return value, and anything else is ignored. Reporting the same error object twice returns the same `ref`. |
+| `reportError(error, { service, component, severity?, metadata?, ref? }): string` | Reports an error and returns a short `ref` (8 hex chars) you can show to a user. Pass `ref` (1-64 chars of `A-Z a-z 0-9 _ -`) to reuse an id your own error helper already made; it becomes the event's `ref` and the return value, and anything else is ignored. If that error object was already reported, the first `ref` is returned (dedupe), so pass `ref` on the first report. Reporting the same error object twice returns the same `ref`. |
 | `reportEvent({ service, component, message, type?, severity?, metadata?, ref? }): string` | For things that are not exceptions (e.g. a webhook rejected, a job found nothing). |
 | `await flushVigia()` | Resolves when in-flight sends finish (bounded by the timeout). |
 
