@@ -3,3 +3,14 @@ export const MAX_COMPONENTS_PER_UPSERT = 100;
 export const MAX_COMPONENT_PATHS = 20;
 export const MAX_COMPONENT_DESCRIPTION = 300;
 export const MAX_TOKEN_LABEL = 40;
+
+// Event ingestion limits.
+export const MAX_BATCH_EVENTS = 50;
+export const MAX_BODY_BYTES = 262144;
+export const MAX_MESSAGE_CHARS = 1024;
+export const MAX_STACK_CHARS = 16384;
+export const MAX_METADATA_BYTES = 4096;
+export const MAX_STORED_PER_FINGERPRINT_HOUR = 20;
+export const RATE_LIMIT_EVENTS_PER_MINUTE = 300;
+export const CLOCK_FUTURE_TOLERANCE_MS = 5 * 60_000;
+export const CLOCK_PAST_WINDOW_MS = 7 * 86_400_000;

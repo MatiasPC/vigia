@@ -1,8 +1,8 @@
-import { Hono, type Context } from "hono";
-import type { z } from "zod";
+import { Hono } from "hono";
 import type { AppEnv } from "../env";
 import { requireAgent } from "../http/auth";
-import { ApiError, fromZod } from "../http/errors";
+import { parseBody } from "../http/body";
+import { fromZod } from "../http/errors";
 import { ComponentKey, ComponentsUpsert, ProjectCreate, ProjectPatch, TokenCreate } from "../schemas";
 import { deleteComponent, listComponents, upsertComponents } from "../services/components";
 import {
@@ -14,25 +14,6 @@ import {
   revokeToken,
   updateProject,
 } from "../services/projects";
-
-type Ctx = Context<AppEnv>;
-
-async function parseBody<S extends z.ZodType>(c: Ctx, schema: S, opts: { optional?: boolean } = {}): Promise<z.infer<S>> {
-  const text = await c.req.text();
-  let json: unknown = {};
-  if (text.trim() === "") {
-    if (!opts.optional) throw new ApiError(400, "invalid_json", "Send a JSON body with Content-Type: application/json.");
-  } else {
-    try {
-      json = JSON.parse(text);
-    } catch {
-      throw new ApiError(400, "invalid_json", "The request body is not valid JSON.", { hint: `Example: {"slug":"adp","name":"ADP CRM"}` });
-    }
-  }
-  const parsed = schema.safeParse(json);
-  if (!parsed.success) throw fromZod(parsed.error);
-  return parsed.data;
-}
 
 export const projectRoutes = new Hono<AppEnv>();
 projectRoutes.use("*", requireAgent);

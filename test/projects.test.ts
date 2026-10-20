@@ -3,14 +3,14 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { ensureComponentStmts, listComponents } from "../src/services/components";
 import { findProjectByIngestToken, requireProjectRow } from "../src/services/projects";
 import { sha256Hex } from "../src/lib/tokens";
-import { AGENT_TOKEN, api } from "./helpers";
+import { AGENT_TOKEN, api, resetDb } from "./helpers";
 
 const agent = (path: string, method = "GET", body?: unknown) => api(path, { method, token: AGENT_TOKEN, body });
 const mk = (slug = "adp") => agent("/api/v1/projects", "POST", { slug, name: "ADP CRM", url: "https://adp-crm.vercel.app" });
 
 describe("projects", () => {
   beforeEach(async () => {
-    await env.DB.batch(["ingest_tokens", "components", "events", "projects"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)));
+    await resetDb();
   });
 
   it("creates a project and returns the local token once", async () => {

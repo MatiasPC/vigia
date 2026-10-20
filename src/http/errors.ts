@@ -14,12 +14,14 @@ export class ApiError extends Error {
   status: number;
   code: string;
   extra?: ApiErrorExtra;
+  headers?: Record<string, string>;
 
-  constructor(status: number, code: string, message: string, extra?: ApiErrorExtra) {
+  constructor(status: number, code: string, message: string, extra?: ApiErrorExtra, headers?: Record<string, string>) {
     super(message);
     this.status = status;
     this.code = code;
     this.extra = extra;
+    this.headers = headers;
   }
 }
 
@@ -47,6 +49,7 @@ export function handleError(err: Error, c: Context<AppEnv>): Response {
     return c.json(
       { error: { ...err.extra, code: err.code, message: err.message } },
       err.status as ContentfulStatusCode,
+      err.headers,
     );
   }
   console.error("internal_error", err);

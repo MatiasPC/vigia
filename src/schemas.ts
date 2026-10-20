@@ -71,3 +71,24 @@ export const ComponentKey = z.object({
   service: z.string({ error: KEY_REQUIRED }).pipe(serviceName),
   component: z.string({ error: KEY_REQUIRED }).pipe(componentName),
 });
+
+export const EventIn = z.object({
+  project: z.string().optional(),
+  service: serviceName,
+  component: componentName,
+  type: z.enum(["error", "log"], {
+    error: (iss) =>
+      iss.input === "heartbeat" ? "heartbeats are not events; see /integrate.md" : "type must be 'error' or 'log'",
+  }),
+  severity: z.enum(["info", "warning", "error", "critical"], { error: "severity must be one of info, warning, error, critical" }).optional(),
+  message: z.string({ error: "message is required: say what went wrong in one line" }).min(1, "message is required: say what went wrong in one line"),
+  stack: z.string().optional(),
+  ref: z.string().max(64).optional(),
+  environment: z.string().max(32).optional(),
+  release: z.string().max(64).optional(),
+  occurred_at: z.iso
+    .datetime({ offset: true, error: "occurred_at must be an ISO-8601 timestamp, e.g. '2026-10-20T16:09:42Z'" })
+    .optional(),
+  metadata: z.record(z.string(), z.unknown(), { error: "metadata must be a flat object, e.g. {\"path\":\"/api/x\"}" }).optional(),
+});
+export type EventInput = z.infer<typeof EventIn>;
