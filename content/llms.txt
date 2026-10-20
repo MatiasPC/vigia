@@ -1,3 +1,48 @@
 # Vigía
 
-> Placeholder. Hub: {{BASE_URL}}
+> Vigía is a small error hub for AI agents. Apps report unexpected errors with a per-project ingest token; agents (Claude Code, Codex, ...) read, triage and manage projects through MCP or a REST API. Hub: {{BASE_URL}}
+
+To integrate a project, fetch {{BASE_URL}}/integrate.md and follow it. It tells a coding agent everything: catalog, tokens, reporter, hooks per stack, health endpoint, verification.
+
+## Links
+
+- Integration guide (Markdown, for coding agents): {{BASE_URL}}/integrate.md
+- OpenAPI 3.1: {{BASE_URL}}/api/v1/openapi.json
+- Reporter snippet (TypeScript, zero dependencies, copy verbatim): {{BASE_URL}}/snippets/reporter.ts
+- MCP endpoint (Streamable HTTP, stateless): {{BASE_URL}}/mcp
+- Liveness: {{BASE_URL}}/health
+
+## Auth
+
+- Agent token (`vga_...`; it must not start with `vgi_`): `Authorization: Bearer <token>`. Needed for /api/v1/projects/*, GET /api/v1/events*, and /mcp.
+- Ingest token (`vgi_...`, one or more per project, issued by the agent API, shown once): only for POST /api/v1/events. Server-side only, never in browser code.
+- Wrong token type returns 403 wrong_token_type. Errors are always {"error":{"code","message","hint"}}.
+- Public, no auth: /, /health, /llms.txt, /integrate.md, /snippets/reporter.ts, /api/v1/openapi.json.
+
+## REST endpoints
+
+- POST /api/v1/events (ingest token): send one event or an array of up to 50. Required: service, component, type ("error"|"log"), message. Returns 202 {accepted, ids}.
+- GET /api/v1/events (agent): list events, newest first. Filters: project, service, component, severity, type, environment, fingerprint, ref, since, until, limit, cursor.
+- GET /api/v1/events/groups (agent): events grouped by fingerprint with counts and trend. Window counts are hour-granular.
+- GET /api/v1/events/{id} (agent): one event with its full stack.
+- POST /api/v1/projects (agent): create a project (slug `^[a-z0-9][a-z0-9-]{1,39}$`, name, optional description/url/repo_url); returns its first ingest token once.
+- GET /api/v1/projects (agent): list projects.
+- GET /api/v1/projects/{slug} (agent): project with components and token metadata.
+- PATCH /api/v1/projects/{slug} (agent): update name, description, url, repo_url.
+- POST /api/v1/projects/{slug}/tokens (agent): issue another ingest token (optional label), shown once.
+- DELETE /api/v1/projects/{slug}/tokens/{id} (agent): revoke an ingest token.
+- GET /api/v1/projects/{slug}/components (agent): list the service/component catalog.
+- PUT /api/v1/projects/{slug}/components (agent): upsert components [{service, component, description, paths?}].
+- DELETE /api/v1/projects/{slug}/components?service=&component= (agent): delete one component.
+- POST /api/v1/projects/{slug}/test-event (agent): store a test event (proves connectivity only).
+
+## MCP tools
+
+get_integration_guide, list_projects, get_project, create_project, create_ingest_token, upsert_components, list_events, get_event, list_event_groups, send_test_event.
+
+## Conventions
+
+- service = layer (web, api, bot, email, cron, edge); component = concrete part. Both lowercase, `^[a-z0-9][a-z0-9._:/-]*$`, at most 80 characters.
+- severity: info, warning, error, critical. critical = the product is down for users or an integration credential is dead.
+- since/until: 30m, 24h, 7d (relative) or an ISO-8601 timestamp; windows are at most 90 days.
+- Monitors (health checks, status pages, heartbeats) and daily digests are not available yet; when they ship they will be listed here.

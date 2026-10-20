@@ -1,0 +1,219 @@
+import { z } from "zod";
+import {
+  ComponentKey,
+  ComponentsUpsert,
+  EventIn,
+  EventsQuery,
+  GroupsQuery,
+  ProjectCreate,
+  ProjectPatch,
+  TokenCreate,
+} from "./schemas";
+import { VERSION } from "./version";
+
+type Json = Record<string, unknown>;
+
+/** Request-side JSON Schema straight from the zod schema, so the spec cannot drift from validation. */
+const bodySchema = (schema: z.ZodType): Json => {
+  const { $schema: _omit, ...rest } = z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }) as Json;
+  return rest;
+};
+
+const body = (schema: z.ZodType, required = true): Json => ({
+  required,
+  content: { "application/json": { schema: bodySchema(schema) } },
+});
+
+/** Query parameters generated from an object schema (descriptions come from the zod `.describe()` calls). */
+function queryParams(schema: z.ZodType, required: string[] = []): Json[] {
+  const js = bodySchema(schema) as { properties?: Record<string, Json> };
+  return Object.entries(js.properties ?? {}).map(([name, s]) => {
+    const { description, ...rest } = s as { description?: string };
+    return { name, in: "query", required: required.includes(name), ...(description ? { description } : {}), schema: rest };
+  });
+}
+
+const slugParam: Json = {
+  name: "slug",
+  in: "path",
+  required: true,
+  description: "Project slug, e.g. 'adp'.",
+  schema: { type: "string" },
+};
+
+const errorResponse = (description: string): Json => ({
+  description,
+  content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+});
+
+const ok = (description: string, example?: unknown): Json => ({
+  description,
+  content: { "application/json": { schema: { type: "object" }, ...(example === undefined ? {} : { example }) } },
+});
+
+const agent = [{ bearerAuth: [] }];
+const COMMON_ERRORS = {
+  "401": errorResponse("Missing or invalid token."),
+  "403": errorResponse("Wrong token type (agent token vs vgi_ ingest token)."),
+};
+const VALIDATION = { "422": errorResponse("Invalid field; the message says what to send instead.") };
+const NOT_FOUND = { "404": errorResponse("Unknown project, event or component.") };
+
+export function buildOpenApi(baseUrl: string): Json {
+  return {
+    openapi: "3.1.0",
+    info: {
+      title: "Vigía",
+      version: VERSION,
+      description:
+        "Error ingestion and query API for AI agents. Apps send events with a per-project ingest token (vgi_...); agents read and manage everything with the agent token (must NOT start with vgi_). Integration guide: /integrate.md. Errors always look like {error:{code,message,hint?,field?}}.",
+    },
+    servers: [{ url: baseUrl }],
+    components: {
+      securitySchemes: {
+        bearerAuth: {
+          type: "http",
+          scheme: "bearer",
+          description: "Agent token for /api/v1/projects/*, GET /api/v1/events*, and /mcp. A project's vgi_ ingest token only works for POST /api/v1/events.",
+        },
+      },
+      schemas: {
+        Error: {
+          type: "object",
+          required: ["error"],
+          properties: {
+            error: {
+              type: "object",
+              required: ["code", "message"],
+              properties: { code: { type: "string" }, message: { type: "string" }, hint: { type: "string" }, field: { type: "string" } },
+            },
+          },
+        },
+      },
+    },
+    paths: {
+      "/health": {
+        get: { summary: "Liveness of the hub itself (public).", security: [], responses: { "200": ok("{status:'ok', service, version}") } },
+      },
+      "/api/v1/projects": {
+        post: {
+          summary: "Create a project; returns it with its first ingest token (shown once).",
+          security: agent,
+          requestBody: body(ProjectCreate),
+          responses: { "201": ok("Project and ingest token."), ...COMMON_ERRORS, ...VALIDATION, "409": errorResponse("Slug already exists.") },
+        },
+        get: { summary: "List projects with component counts and last event time.", security: agent, responses: { "200": ok("{projects:[...]}"), ...COMMON_ERRORS } },
+      },
+      "/api/v1/projects/{slug}": {
+        get: {
+          summary: "One project with its components and ingest tokens (metadata only).",
+          security: agent,
+          parameters: [slugParam],
+          responses: { "200": ok("Project, components, tokens."), ...COMMON_ERRORS, ...NOT_FOUND },
+        },
+        patch: {
+          summary: "Update name, description, url or repo_url (null clears an optional field).",
+          security: agent,
+          parameters: [slugParam],
+          requestBody: body(ProjectPatch),
+          responses: { "200": ok("{project}"), ...COMMON_ERRORS, ...NOT_FOUND, ...VALIDATION },
+        },
+      },
+      "/api/v1/projects/{slug}/tokens": {
+        post: {
+          summary: "Issue another ingest token (vgi_...), shown once. Body is optional.",
+          security: agent,
+          parameters: [slugParam],
+          requestBody: body(TokenCreate, false),
+          responses: { "201": ok("The token, shown once."), ...COMMON_ERRORS, ...NOT_FOUND, ...VALIDATION },
+        },
+      },
+      "/api/v1/projects/{slug}/tokens/{id}": {
+        delete: {
+          summary: "Revoke an ingest token.",
+          security: agent,
+          parameters: [slugParam, { name: "id", in: "path", required: true, description: "Token id from get_project.", schema: { type: "string" } }],
+          responses: { "200": ok("{revoked:true, id}"), ...COMMON_ERRORS, ...NOT_FOUND },
+        },
+      },
+      "/api/v1/projects/{slug}/components": {
+        get: { summary: "List the component catalogue.", security: agent, parameters: [slugParam], responses: { "200": ok("{components:[...]}"), ...COMMON_ERRORS, ...NOT_FOUND } },
+        put: {
+          summary: "Create or update components (upsert by service+component).",
+          security: agent,
+          parameters: [slugParam],
+          requestBody: body(ComponentsUpsert),
+          responses: { "200": ok("{components:[...]}"), ...COMMON_ERRORS, ...NOT_FOUND, ...VALIDATION },
+        },
+        delete: {
+          summary: "Delete one component.",
+          security: agent,
+          parameters: [slugParam, ...queryParams(ComponentKey, ["service", "component"])],
+          responses: { "200": ok("{deleted:true}"), ...COMMON_ERRORS, ...NOT_FOUND, ...VALIDATION },
+        },
+      },
+      "/api/v1/projects/{slug}/test-event": {
+        post: {
+          summary: "Store a test log event for the project. Proves connectivity only, not the app's reporter.",
+          security: agent,
+          parameters: [slugParam],
+          responses: { "201": ok("The stored test event."), ...COMMON_ERRORS, ...NOT_FOUND },
+        },
+      },
+      "/api/v1/events": {
+        post: {
+          summary: "Ingest one event or an array of up to 50. Needs a project ingest token (vgi_...), not the agent token.",
+          security: agent,
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: { oneOf: [bodySchema(EventIn), { type: "array", maxItems: 50, items: bodySchema(EventIn) }] },
+                example: { service: "web", component: "home", type: "error", severity: "error", message: "Something failed" },
+              },
+            },
+          },
+          responses: {
+            "202": ok("{accepted, ids}", { accepted: 1, ids: ["evt_..."] }),
+            ...COMMON_ERRORS,
+            ...VALIDATION,
+            "413": errorResponse("Body larger than 256 KB."),
+            "429": errorResponse("Rate limit for this token (300 events/minute)."),
+          },
+        },
+        get: {
+          summary: "List events, newest first, with filters and cursor pagination (agent token).",
+          security: agent,
+          parameters: queryParams(EventsQuery),
+          responses: { "200": ok("{events:[...], next_cursor}"), ...COMMON_ERRORS, ...VALIDATION },
+        },
+      },
+      "/api/v1/events/groups": {
+        get: {
+          summary: "Events grouped by fingerprint with counts and trend. Window counts are hour-granular.",
+          security: agent,
+          parameters: queryParams(GroupsQuery),
+          responses: { "200": ok("{window, total_in_window, groups:[...]}"), ...COMMON_ERRORS, ...VALIDATION },
+        },
+      },
+      "/api/v1/events/{id}": {
+        get: {
+          summary: "One event in full, including the stack.",
+          security: agent,
+          parameters: [{ name: "id", in: "path", required: true, description: "Event id from list_events.", schema: { type: "string" } }],
+          responses: { "200": ok("The event."), ...COMMON_ERRORS, ...NOT_FOUND },
+        },
+      },
+      "/mcp": {
+        post: {
+          summary: "MCP (Model Context Protocol) endpoint, Streamable HTTP, stateless. Not a REST resource: connect an MCP client with the agent token.",
+          description:
+            "Tools: get_integration_guide, list_projects, get_project, create_project, create_ingest_token, upsert_components, list_events, get_event, list_event_groups, send_test_event. Register with: claude mcp add --transport http vigia <hub>/mcp --header \"Authorization: Bearer <AGENT_TOKEN>\".",
+          security: agent,
+          requestBody: { required: true, content: { "application/json": { schema: { type: "object", description: "JSON-RPC 2.0 message." } } } },
+          responses: { "200": ok("JSON-RPC response (JSON or SSE)."), ...COMMON_ERRORS },
+        },
+      },
+    },
+  };
+}

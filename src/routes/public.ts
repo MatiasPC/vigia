@@ -1,6 +1,7 @@
 import { Hono, type Context } from "hono";
 import { INTEGRATE_MD, LLMS_TXT, REPORTER_TS } from "../generated/content";
 import type { AppEnv } from "../env";
+import { buildOpenApi } from "../openapi";
 import { VERSION } from "../version";
 
 export function baseUrl(c: Context<AppEnv>): string {
@@ -32,3 +33,5 @@ publicRoutes.get("/llms.txt", (c) =>
 publicRoutes.get("/snippets/reporter.ts", (c) =>
   c.body(REPORTER_TS, 200, { "content-type": "text/plain; charset=utf-8" }),
 );
+
+publicRoutes.get("/api/v1/openapi.json", (c) => c.json(buildOpenApi(baseUrl(c))));

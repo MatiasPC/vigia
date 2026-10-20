@@ -64,7 +64,7 @@ export function registerTools(server: McpServer, env: Bindings, baseUrl: string)
     "create_project",
     {
       description:
-        "Creates a project and returns it with its first ingest token (shown once). Use when integrating a new app. Example: slug 'adp', name 'ADP CRM', url 'https://adp-crm.vercel.app'.",
+        "Creates a project and returns it with its first ingest token (shown once). Use when integrating a new app. Required: slug (2-40 chars, lowercase letters, digits and dashes, starting with a letter or digit; pattern ^[a-z0-9][a-z0-9-]{1,39}$; cannot be changed later) and name. Optional: description, url, repo_url. Example: slug 'adp', name 'ADP CRM', url 'https://adp-crm.vercel.app'.",
       inputSchema: ProjectCreate,
     },
     (input) => run(() => createProject(db, input)),
@@ -115,7 +115,7 @@ export function registerTools(server: McpServer, env: Bindings, baseUrl: string)
     "list_event_groups",
     {
       description:
-        "Groups events by fingerprint (same error = one group) with counts and the most recent occurrence. Use to triage what is failing most. Example: project 'adp', since '24h'.",
+        "Groups events by fingerprint (same error = one group) with counts and the most recent occurrence. Window counts are hour-granular (a window edge counts whole hours). Use to triage what is failing most. Example: project 'adp', since '24h'.",
       inputSchema: GroupsQuery,
       annotations: { readOnlyHint: true },
     },

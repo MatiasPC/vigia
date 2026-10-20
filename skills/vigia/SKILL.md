@@ -1,0 +1,24 @@
+---
+name: vigia
+description: Use when the user asks to "integrate Vigía", "add Vigía to this project", "report errors to Vigía", or to "query Vigía events" / check what is failing in a project that reports to a Vigía hub. Vigía is a self-hosted error hub for AI agents.
+---
+
+# Vigía
+
+Vigía is an error hub: apps report unexpected errors to it and agents read them through MCP or REST.
+The hub serves its own, always-current instructions. Do not work from memory.
+
+## Integrate a project
+
+1. Find the hub URL: the `vigia` MCP server (`claude mcp list`), the `VIGIA_URL` env var, or the URL the user gave.
+2. Fetch `<hub>/integrate.md` (`curl -fsSL <hub>/integrate.md`, or the `get_integration_guide` MCP tool) and follow it end to end.
+3. Ask the user only for the agent token (`vga_...`, never `vgi_...`), and only if the MCP server or `VIGIA_AGENT_TOKEN` does not provide it.
+
+## Query events
+
+Use the `vigia` MCP tools: `list_event_groups` (what fails most), `list_events` (filter by project, service, component, severity, `since` like `30m`, `24h`, `7d`), `get_event` (full stack). Without MCP, use the REST API described in `<hub>/llms.txt` and `<hub>/api/v1/openapi.json` with `Authorization: Bearer $VIGIA_AGENT_TOKEN`.
+
+## Rules
+
+- Production changes (`vercel env add`, `supabase secrets set`, `supabase functions deploy`) are prepared and shown to the user, never run without their explicit OK.
+- Ingest tokens (`vgi_...`) are server-only; never use a `NEXT_PUBLIC_` variable for them.
