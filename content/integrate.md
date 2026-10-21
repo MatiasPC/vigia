@@ -94,23 +94,24 @@ For Edge Functions also set `VIGIA_ENVIRONMENT=development` in that file (otherw
 ```bash
 # Needs VIGIA_AGENT_TOKEN in the shell. Mints the production ingest token and pipes it into the platforms;
 # the value is never printed or written to disk.
-TOKEN=$(curl -fsS -X POST {{BASE_URL}}/api/v1/projects/<slug>/tokens \
-  -H "Authorization: Bearer $VIGIA_AGENT_TOKEN" -H "Content-Type: application/json" \
-  -d '{"label":"production"}' | sed -E 's/.*"token":"([^"]+)".*/\1/')
-case "$TOKEN" in vgi_*) ;; *) echo "mint failed" >&2; exit 1 ;; esac   # stop before touching any platform
+# Runs in a subshell: a failed mint stops here without closing your terminal, and TOKEN never reaches it.
+(
+  TOKEN=$(curl -fsS -X POST {{BASE_URL}}/api/v1/projects/<slug>/tokens \
+    -H "Authorization: Bearer $VIGIA_AGENT_TOKEN" -H "Content-Type: application/json" \
+    -d '{"label":"production"}' | sed -E 's/.*"token":"([^"]+)".*/\1/')
+  case "$TOKEN" in vgi_*) ;; *) echo "mint failed" >&2; exit 1 ;; esac   # stop before touching any platform
 
-# Vercel
-printf '%s' '{{BASE_URL}}' | vercel env add VIGIA_URL production
-printf '%s' "$TOKEN" | vercel env add VIGIA_INGEST_TOKEN production
+  # Vercel
+  printf '%s' '{{BASE_URL}}' | vercel env add VIGIA_URL production
+  printf '%s' "$TOKEN" | vercel env add VIGIA_INGEST_TOKEN production
 
-# Supabase Edge Functions (one command sets all three)
-supabase secrets set VIGIA_URL={{BASE_URL}} VIGIA_INGEST_TOKEN="$TOKEN" VIGIA_ENVIRONMENT=production
-supabase functions deploy <function-name>   # once per function you touched
-
-unset TOKEN
+  # Supabase Edge Functions (one command sets all three)
+  supabase secrets set VIGIA_URL={{BASE_URL}} VIGIA_INGEST_TOKEN="$TOKEN" VIGIA_ENVIRONMENT=production
+  supabase functions deploy <function-name>   # once per function you touched
+)
 ```
 
-Run the whole block as a single command (one shell invocation or one script), never line by line: `TOKEN` exists only inside that shell, and agents' shell tools often do not keep state between calls. A redeploy is needed for new Vercel variables to take effect: say so. Remember this block for your final report.
+Run the whole block as a single command (the `( … )` subshell makes it one invocation), never line by line: `TOKEN` exists only inside that subshell, and agents' shell tools often do not keep state between calls. A redeploy is needed for new Vercel variables to take effect: say so. Remember this block for your final report.
 
 ## 5. Copy the reporter
 
