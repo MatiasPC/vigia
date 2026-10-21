@@ -4,6 +4,8 @@ Hub: {{BASE_URL}}
 
 You are a coding agent. Your human asked you to integrate **Vigía** into the project in your working directory. Vigía is a small error hub: the app reports unexpected errors to it, and AI agents (you, later) read them through MCP or REST. Follow this guide end to end. Ask the human for **nothing** except the agent token, and only if you do not have it (step 2).
 
+This guide is about 47 KB. If your fetch tool truncates or summarises it, download it to a temporary directory outside the repo (`curl -fsSL {{BASE_URL}}/integrate.md -o "$TMPDIR/vigia-integrate.md"`) and read it in parts: sections 1-5, your stack's recipes in 6, then 7-10.
+
 ## 1. Goal and definition of done
 
 You are done when **all** of these are true:
@@ -17,7 +19,7 @@ You are done when **all** of these are true:
 - [ ] The project's own typecheck, lint and build pass (whatever it already uses: `tsc --noEmit`, `npm run lint`, `npm run build`) with your changes.
 - [ ] `CLAUDE.md` (or `AGENTS.md`) has a `## Vigía` block (step 9).
 - [ ] You triggered a **real error through the app's own code**, and `list_events` shows it with the right service and component (step 10).
-- [ ] The production commands (env vars, secrets, deploys, migrations) are prepared and shown to the human, **not run** (steps 4 and 7).
+- [ ] The production commands (minting the production ingest token, env vars, secrets, deploys, migrations) are prepared and shown to the human, **not run**. You never mint the production token yourself (steps 4 and 7).
 
 Working rules for the whole job: work on a feature branch (e.g. `feat/vigia`), never commit on `main`, and never push; leave the changes committed on the branch or in the working tree for the human to review.
 
@@ -60,7 +62,7 @@ Then register the catalog with `upsert_components` (`PUT /api/v1/projects/{slug}
 ```json
 { "components": [
   { "service": "web", "component": "home", "description": "Public landing page", "paths": ["app/page.tsx"] },
-  { "service": "api", "component": "client-error", "description": "Receives errors from browser error screens", "paths": ["app/api/client-error/route.ts"] },
+  { "service": "web", "component": "client-error", "description": "Receives errors from browser error screens", "paths": ["app/api/client-error/route.ts"] },
   { "service": "bot", "component": "whatsapp-send", "description": "Sends WhatsApp messages via the Meta Graph API", "paths": ["lib/bot/whatsapp.ts"] }
 ] }
 ```
@@ -87,19 +89,27 @@ Optional: `VIGIA_ENVIRONMENT` (otherwise `VERCEL_ENV`, then `NODE_ENV`) and `VIG
 
 For Edge Functions also set `VIGIA_ENVIRONMENT=development` in that file (otherwise events arrive with environment `unknown`). Verify the file is git-ignored before writing (`git check-ignore -v .env.local`); add the pattern to `.gitignore` if not. Also append the two variable **names** (no values) to `.env.example` if the repo has one.
 
-**Production (you prepare, you do not run).** Issue a separate token so it can be revoked on its own: `create_ingest_token {slug, label: "production"}`. Then build the exact commands for the stack you found and **show them to the human**. Run them only after an explicit OK in this session (they change production of a live app), and only if the relevant CLI is logged in; otherwise the human copies them.
+**Production (you prepare, you do not run).** Do **not** mint the production token yourself: a live secret must not pass through your transcript or touch the disk. Minting it (with its own `production` label, so it can be revoked on its own) is the first line of the production block below, and the value is piped straight into the platforms, never printed or written to a file. Build the exact block for the stack you found (drop the platforms the project does not use) and **show it to the human**. Run it only after an explicit OK in this session (it changes production of a live app), and only if the relevant CLIs are logged in and `VIGIA_AGENT_TOKEN` is in the shell; otherwise the human copies it.
 
 ```bash
+# Needs VIGIA_AGENT_TOKEN in the shell. Mints the production ingest token and pipes it into the platforms;
+# the value is never printed or written to disk.
+TOKEN=$(curl -fsS -X POST {{BASE_URL}}/api/v1/projects/<slug>/tokens \
+  -H "Authorization: Bearer $VIGIA_AGENT_TOKEN" -H "Content-Type: application/json" \
+  -d '{"label":"production"}' | sed -E 's/.*"token":"([^"]+)".*/\1/')
+
 # Vercel
 printf '%s' '{{BASE_URL}}' | vercel env add VIGIA_URL production
-printf '%s' 'vgi_PRODUCTION_TOKEN' | vercel env add VIGIA_INGEST_TOKEN production
+printf '%s' "$TOKEN" | vercel env add VIGIA_INGEST_TOKEN production
 
 # Supabase Edge Functions (one command sets all three)
-supabase secrets set VIGIA_URL={{BASE_URL}} VIGIA_INGEST_TOKEN=vgi_PRODUCTION_TOKEN VIGIA_ENVIRONMENT=production
+supabase secrets set VIGIA_URL={{BASE_URL}} VIGIA_INGEST_TOKEN="$TOKEN" VIGIA_ENVIRONMENT=production
 supabase functions deploy <function-name>   # once per function you touched
+
+unset TOKEN
 ```
 
-Replace `vgi_PRODUCTION_TOKEN` with the real token in the commands you show. A redeploy is needed for new Vercel variables to take effect: say so. Remember these commands for your final report.
+A redeploy is needed for new Vercel variables to take effect: say so. Remember this block for your final report.
 
 ## 5. Copy the reporter
 
@@ -118,7 +128,7 @@ mkdir -p lib/vigia && curl -fsSL {{BASE_URL}}/snippets/reporter.ts -o lib/vigia/
 | `reportEvent({ service, component, message, type?, severity?, metadata?, ref? }): string` | For things that are not exceptions (e.g. a webhook rejected, a job found nothing). |
 | `await flushVigia()` | Resolves when in-flight sends finish (bounded by the timeout). |
 
-`severity` is `info`, `warning`, `error` (default) or `critical`. Use **`critical` only when the product is down for users or an integration credential is dead** (expired token, revoked API key, `401`/`403` from a provider the app depends on). A single failed request is `error`; something degraded but working is `warning`.
+`severity` is `info`, `warning`, `error` (default) or `critical`. Use **`critical` only when the product is down for users or an integration credential is dead** (expired token, revoked API key, `401`/`403` from a provider the app depends on). A single failed request is `error`; something degraded but working is `warning`. A missing required secret or config value (an integration cannot run at all) is `critical`.
 
 Next to the reporter, create one project wrapper that holds the project's conventions: configuration, the expected-vs-unexpected rule, and a helper that always reports with a valid component name. The recipes below show it for each stack.
 
@@ -143,13 +153,16 @@ Pick the recipe(s) that match the stack. Detect it from `package.json` (`next` v
 - **One ref per error.** If the helper already makes a short ref that users see, pass it to Vigía as `ref` (`reportUnexpected(e, { service, component, ref })`) so there is one ref end to end; otherwise make the helper return the `ref` Vigía generates and show that one. Never edit the reporter.
 - **Merge, do not replace**, an existing `instrumentation.ts` / `onRequestError` / `register`: add the Vigía call inside it (call both).
 - Do not report the same error twice. If the existing helper already catches and reports a failure, call Vigía there and nowhere else for that failure.
+- **Helper only called on fallback paths.** If the existing helper is only reached after the app's own error translation already handled the expected cases (an "unknown error" fallback), call `reportError` from it, not `reportUnexpected`: classifying again would drop errors the app already shows as unexpected (for example an unrecognised Postgres code).
+- **Helper imported by client components too.** Split it: a server file (with `import "server-only"`) that also reports to Vigía, and a client-safe file that keeps the old behaviour for browser code, whose errors reach Vigía through the client-error route.
+- **Components derived from a scope string.** If the helper gets a scope/name (`logError(e, "action:inviteDoctor")`), map it to a component with one deterministic function in the wrapper, find every call site with grep (including template-string and other dynamic scopes), and register exactly the names that function produces.
 
 Hook the **natural points**, in this order of value:
 
 1. The framework's catch-all error hook (last line of defence).
 2. Error screens (browser errors, via a server route).
 3. `catch` blocks of server actions, route handlers, webhooks, jobs and integrations that currently log and swallow.
-4. Silent `catch {}` blocks: either report (if the failure is unexpected) or leave a comment saying why it is safe to ignore.
+4. Silent `catch {}` blocks: reporting does not change behaviour, so keep the fallback and add the report (`.catch((e) => { reportUnexpected(e, { ... }); return []; })`). A fallback that hides a failed data load (an empty list instead of an error) is the most valuable one to report. A best-effort cleanup (`.remove(...).catch(() => {})`) gets a one-line comment saying why ignoring it is safe.
 
 Pass a `component` from the catalog on every call. The hub normalizes event `service` / `component` names (Next route patterns become `:param`, route groups are dropped, other odd characters become `-`) so an error is never lost over a name, but the catalog requires already-clean names: register catalog components in the normalized form (`render:/leads/[id]` is registered as `render:/leads/:id`). Add a `metadata` object only with technical, non-personal facts (route, status code, provider error code, ids of opaque records).
 
@@ -284,8 +297,8 @@ import { flushVigia, reportEvent } from "@/lib/vigia";
 // break `next build` when the project enables `cacheComponents` (Next.js 16).
 
 // Public on purpose (the error can happen on /login, before any session), so it is defended:
-// same origin, body <= 4 KB (counted in bytes), 20 reports per minute per instance, fixed fields only,
-// no stack, answers { ref }.
+// same origin, body <= 4 KB (counted in bytes), 20 reports per minute per instance, fixed fields only
+// (plus an optional well-formed `ref`), no stack, answers { ref }.
 const MAX_BYTES = 4096;
 const PER_MINUTE = 20;
 // true when instrumentation.ts (onRequestError) is installed: it already reported server-side errors,
@@ -293,6 +306,8 @@ const PER_MINUTE = 20;
 const SERVER_HOOK_INSTALLED = true;
 let windowStart = 0;
 let inWindow = 0;
+
+const REF_RE = /^[A-Za-z0-9_-]{1,64}$/; // the reporter's own ref rule
 
 const clip = (v: unknown, max: number): string | undefined => (typeof v === "string" && v ? v.slice(0, max) : undefined);
 
@@ -361,7 +376,10 @@ export async function POST(req: Request): Promise<Response> {
   // The digest is stored in that server event's metadata, so the user can quote it.
   if (SERVER_HOOK_INSTALLED && digest) return NextResponse.json({ ref: digest }, { headers: { "Cache-Control": "no-store" } });
 
+  // The ref the error screen already shows (made by the app's own helper), if well-formed; anything else is ignored.
+  const sent = clip(data.ref, 64);
   const ref = reportEvent({
+    ref: sent && REF_RE.test(sent) ? sent : undefined,
     service: "web",
     component: "client-error", // one catalog row; the page goes in metadata
     type: "error",
@@ -379,18 +397,18 @@ Register `web` / `client-error` ("Errors caught by browser error screens") in th
 Browser helper, `lib/vigia/report-client.ts` (no secrets, safe in client components):
 
 ```ts
-/** Sends a browser error to the same-origin route; resolves with the ref to show the user, or null. */
-export async function reportClientError(error: Error & { digest?: string }): Promise<string | null> {
+/** Sends a browser error to the same-origin route; resolves with the ref to show the user, or null. Pass `ref` to reuse one the app already shows. */
+export async function reportClientError(error: Error & { digest?: string }, ref?: string): Promise<string | null> {
   try {
     const res = await fetch("/api/client-error", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: error.message, digest: error.digest, path: window.location.pathname }),
+      body: JSON.stringify({ message: error.message, digest: error.digest, path: window.location.pathname, ref }),
       keepalive: true,
     });
     if (!res.ok) return null;
-    const { ref } = (await res.json()) as { ref?: string };
-    return ref ?? null;
+    const body = (await res.json()) as { ref?: string };
+    return body.ref ?? null;
   } catch {
     return null;
   }
@@ -407,6 +425,8 @@ import { reportClientError } from "@/lib/vigia/report-client";
 export default function Error({ error, reset }: { error: Error & { digest?: string }; reset: () => void }) {
   const [ref, setRef] = useState<string | null>(null);
   useEffect(() => {
+    // If the app already shows its own ref on this screen, pass it so there is one ref end to end:
+    // void reportClientError(error, appRef).then(setRef);
     void reportClientError(error).then(setRef);
   }, [error]);
   // Replace this markup with the project's existing error UI; keep showing `ref` and the retry button.
@@ -443,9 +463,14 @@ Adapt it to how the action already reports failures (return value, redirect, thr
 
 **Integrations, webhooks, jobs, silent `catch {}`:** the same `reportUnexpected` call with the matching component (`bot` / `whatsapp-send`, `cron` / `brevo-sync`) and `{ plainErrorsExpected: false }`. For a provider credential failure use `severity: "critical"`.
 
-### 6b. Next.js 14 and 15.0 (no `after`, no `onRequestError`)
+### 6b. Next.js 14 and 15.0 (no `after`)
 
-`after` is stable only from Next.js 15.1 and `onRequestError` from 15, so on 14 and 15.0 rely on explicit `catch` blocks plus the error screens (server component render errors reach `error.tsx` with their message hidden in production). Do **not** add dependencies and do **not** create `instrumentation.ts`.
+`after` is stable only from Next.js 15.1. `onRequestError` exists from 15.0 but not on 14. So on both, rely on explicit `catch` blocks plus the error screens (server component render errors reach `error.tsx` with their message hidden in production, digest kept).
+
+- **15.0:** add 6a's `instrumentation.ts` (it awaits the flush, so it needs no `after`; merge into an existing file, call both), register the `web` / `unhandled` and `api` / `unhandled` catalog rows from 6a, and use `const SERVER_HOOK_INSTALLED = true;` in the client-error route.
+- **14.x:** there is no `onRequestError`. Do not create `instrumentation.ts`; if one already exists (for example Sentry's, which exports `onRequestError`), leave it unchanged: Next 14 never calls that export. Use `const SERVER_HOOK_INSTALLED = false;`, and do not register `web` / `unhandled` or `api` / `unhandled`. Server render errors then reach Vigía only through the error screens (message hidden in production, digest kept).
+
+Do **not** add dependencies, except `@vercel/functions` in the one case described under "Flushing" below.
 
 Create `lib/vigia/reporter.ts` and `lib/vigia/classify.ts` as in 6a, and this `lib/vigia/index.ts`:
 
@@ -479,7 +504,13 @@ export function reportUnexpected(e: unknown, ctx: VigiaContext, opts?: ClassifyO
 }
 ```
 
-If `@vercel/functions` is **already installed**, add `import { waitUntil } from "@vercel/functions";` and `waitUntil,` inside `configureVigia({...})`. Otherwise leave it out. Either way, `await flushVigia()` right after `reportUnexpected(...)` in every `catch` (the send is bounded by the 2 s timeout, so it cannot hang the request):
+**Flushing.** The runtime may freeze right after the response, so the send must be awaited or handed to `waitUntil`:
+
+- **New direct call sites:** `await flushVigia()` right after `reportUnexpected(...)` in the `catch` (the send is bounded by the 2 s timeout, so it cannot hang the request).
+- **Reporting through an existing synchronous helper used in many places:** do not make it async (that ripples through every caller). If the app deploys on Vercel, add `@vercel/functions` (Vercel's official package) and pass its `waitUntil` to `configureVigia`: `import { waitUntil } from "@vercel/functions";` and `waitUntil,` inside `configureVigia({...})`. Never use Vercel's internal `Symbol.for("@vercel/request-context")` directly.
+- **Not on Vercel or another freezing serverless runtime** (a long-lived Node server): fire-and-forget is fine, the process keeps running.
+
+A direct call site looks like this:
 
 ```ts
 } catch (e) {
@@ -489,7 +520,7 @@ If `@vercel/functions` is **already installed**, add `import { waitUntil } from 
 }
 ```
 
-Add `app/api/client-error/route.ts`, `lib/vigia/report-client.ts` and the `error.tsx` / `global-error.tsx` changes exactly as in 6a, with `const SERVER_HOOK_INSTALLED = false;` in the route (there is no `onRequestError`, so digest-carrying errors are not reported anywhere else).
+Add `app/api/client-error/route.ts`, `lib/vigia/report-client.ts` and the `error.tsx` / `global-error.tsx` changes exactly as in 6a, with `SERVER_HOOK_INSTALLED` set per version as above (on 14.x there is no `onRequestError`, so digest-carrying errors are not reported anywhere else).
 
 ### 6c. Supabase Edge Functions (Deno)
 
@@ -616,6 +647,7 @@ Events must carry **no personal data and no message contents**. Concretely:
 - Keep `metadata` flat and small (at most 4 KB), with technical facts: route pattern, status code, provider error code, opaque ids.
 - Do not interpolate user input into the error messages you throw (a template string embedding the raw input). Describe the failure, not the data.
 - Do not send stacks from the browser (the client-error route above sends none).
+- These rules govern what you send to Vigía. Do not change what the app already stores or logs on its own (DB error columns, console output). If you think that leaks personal data, say so in your final report instead.
 
 What is redacted automatically, as a safety net and not as permission: the reporter masks emails (`[email]`) and runs of 7+ digits (`[num]`), replaces values of sensitive metadata keys (anything like `password`, `secret`, `token`, `api_key`, `authorization`, `cookie`, `email`, `phone`, `dni`, `to`, `from`, `body`, `text`, `content`) with `[redacted]`, clips values to 300 characters, and the hub applies the same masking again on arrival. Identifier-like keys (`...Id`, `ref`, `sha`, `digest`, `release`, `version`) keep their digits.
 
@@ -630,7 +662,7 @@ Error hub for this project: {{BASE_URL}} (guide: {{BASE_URL}}/integrate.md).
 
 - Project slug: `<slug>`
 - Env (server-only, never `NEXT_PUBLIC_`): `VIGIA_URL`, `VIGIA_INGEST_TOKEN` (optional `VIGIA_ENVIRONMENT`, `VIGIA_RELEASE`). Local values live in `.env.local`; production values are set in Vercel / Supabase secrets.
-- Reporter: `lib/vigia/reporter.ts` is an unmodified copy of {{BASE_URL}}/snippets/reporter.ts (re-fetch it, do not edit it). Project helpers: `lib/vigia/index.ts`.
+- Reporter: `lib/vigia/reporter.ts` is an unmodified copy of {{BASE_URL}}/snippets/reporter.ts (re-fetch it with `curl -fsSL {{BASE_URL}}/snippets/reporter.ts -o lib/vigia/reporter.ts`, do not edit it). Project helpers: `lib/vigia/index.ts`.
 - Report from new code with `reportUnexpected(error, { service, component })` in `catch` blocks. Expected errors (validation, permissions, business rules) are not reported; unexpected ones (native errors, network, timeouts, integrations, infrastructure DB errors) are. `severity: "critical"` only when the product is down for users or an integration credential is dead.
 - No personal data or message contents in `message` or `metadata`.
 - Read errors with the `vigia` MCP server (`list_event_groups`, `list_events`, `get_event`) or the REST API.
@@ -640,7 +672,7 @@ Service / component catalog (these names are the shared convention with the feed
 | service | component | what it is | paths |
 | --- | --- | --- | --- |
 | web | home | Public landing page | app/page.tsx |
-| api | client-error | Receives errors from browser error screens | app/api/client-error/route.ts |
+| web | client-error | Receives errors from browser error screens | app/api/client-error/route.ts |
 ````
 
 ## 10. Verify through the app's own reporter, then report
@@ -660,7 +692,7 @@ Service / component catalog (these names are the shared convention with the feed
 5. Remove any temporary dev-only code.
 6. Run the project's own typecheck, lint and build (`npx tsc --noEmit`, `npm run lint`, `npm run build`, or what the project uses) and fix what your changes broke. All must pass before you report.
 
-**Final report to the human** (short): what you instrumented (files and hooks per stack), the service/component catalog you registered, the verification result (the `ref` and what `list_events` returned), and the **pending production commands** from step 4, ready to copy (env vars, secrets, function deploys and any migration push), waiting for their OK. Also say whether typecheck, lint and build passed.
+**Final report to the human** (short): what you instrumented (files and hooks per stack), the service/component catalog you registered, the verification result (the `ref` and what `list_events` returned), and the **pending production commands** from step 4, ready to copy (minting the production token, env vars, secrets, function deploys and any migration push), waiting for their OK. Say that you did not mint the production token. Also say whether typecheck, lint and build passed.
 
 ## Reference
 
