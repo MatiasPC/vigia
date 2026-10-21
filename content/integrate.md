@@ -97,6 +97,7 @@ For Edge Functions also set `VIGIA_ENVIRONMENT=development` in that file (otherw
 TOKEN=$(curl -fsS -X POST {{BASE_URL}}/api/v1/projects/<slug>/tokens \
   -H "Authorization: Bearer $VIGIA_AGENT_TOKEN" -H "Content-Type: application/json" \
   -d '{"label":"production"}' | sed -E 's/.*"token":"([^"]+)".*/\1/')
+case "$TOKEN" in vgi_*) ;; *) echo "mint failed" >&2; exit 1 ;; esac   # stop before touching any platform
 
 # Vercel
 printf '%s' '{{BASE_URL}}' | vercel env add VIGIA_URL production
@@ -109,7 +110,7 @@ supabase functions deploy <function-name>   # once per function you touched
 unset TOKEN
 ```
 
-A redeploy is needed for new Vercel variables to take effect: say so. Remember this block for your final report.
+Run the whole block as a single command (one shell invocation or one script), never line by line: `TOKEN` exists only inside that shell, and agents' shell tools often do not keep state between calls. A redeploy is needed for new Vercel variables to take effect: say so. Remember this block for your final report.
 
 ## 5. Copy the reporter
 
@@ -394,6 +395,8 @@ export async function POST(req: Request): Promise<Response> {
 
 Register `web` / `client-error` ("Errors caught by browser error screens") in the catalog. If the project already has a client-side reporting helper, point it at this route instead of adding a second one.
 
+The route accepts an optional `ref` (the app's own ref, shown on the error screen). It is a correlation code, not proof of anything: callers can pick it, so nothing should trust it. When `SERVER_HOOK_INSTALLED` is true and the error carries a `digest`, the route returns before using `ref`, so an app ref is dropped for server-origin errors; the server hook already reported that error, find it by `metadata.digest`.
+
 Browser helper, `lib/vigia/report-client.ts` (no secrets, safe in client components):
 
 ```ts
@@ -425,7 +428,8 @@ import { reportClientError } from "@/lib/vigia/report-client";
 export default function Error({ error, reset }: { error: Error & { digest?: string }; reset: () => void }) {
   const [ref, setRef] = useState<string | null>(null);
   useEffect(() => {
-    // If the app already shows its own ref on this screen, pass it so there is one ref end to end:
+    // If the app already shows its own ref on this screen, pass it so there is one ref end to end
+    // (`appRef` is a placeholder for the app's own ref variable):
     // void reportClientError(error, appRef).then(setRef);
     void reportClientError(error).then(setRef);
   }, [error]);
@@ -465,7 +469,7 @@ Adapt it to how the action already reports failures (return value, redirect, thr
 
 ### 6b. Next.js 14 and 15.0 (no `after`)
 
-`after` is stable only from Next.js 15.1. `onRequestError` exists from 15.0 but not on 14. So on both, rely on explicit `catch` blocks plus the error screens (server component render errors reach `error.tsx` with their message hidden in production, digest kept).
+`after` is stable only from Next.js 15.1. `onRequestError` exists from 15.0 but not on 14. Per version: on **15.0**, the `onRequestError` hook below reports unhandled server errors, and you add explicit `catch` blocks and the error screens on top. On **14.x**, rely on explicit `catch` blocks plus the error screens (server component render errors reach `error.tsx` with their message hidden in production, digest kept).
 
 - **15.0:** add 6a's `instrumentation.ts` (it awaits the flush, so it needs no `after`; merge into an existing file, call both), register the `web` / `unhandled` and `api` / `unhandled` catalog rows from 6a, and use `const SERVER_HOOK_INSTALLED = true;` in the client-error route.
 - **14.x:** there is no `onRequestError`. Do not create `instrumentation.ts`; if one already exists (for example Sentry's, which exports `onRequestError`), leave it unchanged: Next 14 never calls that export. Use `const SERVER_HOOK_INSTALLED = false;`, and do not register `web` / `unhandled` or `api` / `unhandled`. Server render errors then reach Vigía only through the error screens (message hidden in production, digest kept).
