@@ -40,7 +40,8 @@ describe("reporter snippet", () => {
     const f = vi.fn(async () => new Response("{}", { status: 202 }));
     globalThis.fetch = f as never;
     configureVigia({ url: "https://hub.test", token: "vgi_x", environment: "production", release: "r1" });
-    const ref = reportError(new Error("failed for ana@example.com"), { ...ctx, severity: "critical", metadata: { path: "/x", password: "hunter2" } });
+    const metadata = { path: "/x", password: "hunter2", documento: 30123456, "ana@example.com": 1 };
+    const ref = reportError(new Error("failed for ana@example.com"), { ...ctx, severity: "critical", metadata });
     await flushVigia();
     expect(f).toHaveBeenCalledTimes(1);
     const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
@@ -51,7 +52,7 @@ describe("reporter snippet", () => {
     expect(body.message).toContain("[email]");
     expect(body.message).not.toContain("ana@example.com");
     expect(body).toMatchObject({ ref, service: "web", component: "checkout", type: "error", severity: "critical", environment: "production", release: "r1" });
-    expect(body.metadata).toEqual({ path: "/x", password: "[redacted]" });
+    expect(body.metadata).toEqual({ path: "/x", password: "[redacted]", documento: "[num]", "[email]": 1 });
     expect(typeof body.stack).toBe("string");
   });
 

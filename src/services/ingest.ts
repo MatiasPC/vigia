@@ -3,7 +3,10 @@ import {
   CLOCK_PAST_WINDOW_MS,
   DAILY_EVENT_BUDGET,
   MAX_BATCH_EVENTS,
+  MAX_ENVIRONMENT_CHARS,
   MAX_MESSAGE_CHARS,
+  MAX_REF_CHARS,
+  MAX_RELEASE_CHARS,
   MAX_STACK_CHARS,
   MAX_STORED_PER_FINGERPRINT_HOUR,
   RATE_LIMIT_PER_MINUTE,
@@ -77,13 +80,21 @@ function clampOccurredAt(value: string | undefined, now: Date): string {
   return new Date(t).toISOString();
 }
 
+// The reporter's ref rule; a caller-supplied ref is honoured only when it fits it (after the cut).
+const REF_RE = new RegExp(`^[A-Za-z0-9_-]{1,${MAX_REF_CHARS}}$`);
+
+function pickRef(supplied: string | undefined): string {
+  const ref = supplied?.slice(0, MAX_REF_CHARS);
+  return ref !== undefined && REF_RE.test(ref) ? ref : shortRef();
+}
+
 async function prepare(project: ProjectRow, e: EventInput, now: Date): Promise<Prepared> {
   const message = cutAndRedact(e.message, MAX_MESSAGE_CHARS);
   const occurredAt = clampOccurredAt(e.occurred_at, now);
-  const environment = e.environment ?? null;
+  const environment = e.environment === undefined ? null : cutAndRedact(e.environment, MAX_ENVIRONMENT_CHARS);
   return {
     id: newId("evt"),
-    ref: e.ref ?? shortRef(),
+    ref: pickRef(e.ref),
     service: e.service,
     component: e.component,
     type: e.type,
@@ -91,7 +102,9 @@ async function prepare(project: ProjectRow, e: EventInput, now: Date): Promise<P
     message,
     stack: e.stack === undefined ? null : cutAndRedact(e.stack, MAX_STACK_CHARS),
     environment,
-    release: e.release ?? null,
+    // A release is an identifier (usually a commit sha, which often holds 7+ digits in a row): emails are
+    // masked, digits are kept, like identifier-like metadata keys.
+    release: e.release === undefined ? null : cutAndRedact(e.release, MAX_RELEASE_CHARS, true),
     metadata: JSON.stringify(cleanMetadata(e.metadata)),
     occurredAt,
     fingerprint: await fingerprint({ projectId: project.id, environment, service: e.service, component: e.component, type: e.type, message }),

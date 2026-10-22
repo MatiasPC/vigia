@@ -3,6 +3,9 @@ import {
   MAX_COMPONENTS_PER_UPSERT,
   MAX_COMPONENT_DESCRIPTION,
   MAX_COMPONENT_PATHS,
+  MAX_ENVIRONMENT_CHARS,
+  MAX_REF_CHARS,
+  MAX_RELEASE_CHARS,
   MAX_TOKEN_LABEL,
 } from "./config";
 import { normalizeEventName } from "./lib/names";
@@ -108,9 +111,10 @@ export const EventIn = z.object({
   severity: orNull(z.enum(["info", "warning", "error", "critical"], { error: "severity must be one of info, warning, error, critical" })),
   message: z.string({ error: "message is required: say what went wrong in one line" }).min(1, "message is required: say what went wrong in one line"),
   stack: orNull(z.string()),
-  ref: orNull(z.string().max(64)),
-  environment: orNull(z.string().max(32)),
-  release: orNull(z.string().max(64)),
+  // Over-length values are cut, never rejected (an error must never be lost over a label); see services/ingest.ts.
+  ref: orNull(z.string().describe(`Optional short code to show users, ${MAX_REF_CHARS} chars of A-Z a-z 0-9 _ - at most; anything else is replaced by a fresh 8-char ref.`)),
+  environment: orNull(z.string().describe(`Optional, e.g. 'production'. Cut to ${MAX_ENVIRONMENT_CHARS} chars.`)),
+  release: orNull(z.string().describe(`Optional release id, e.g. a commit sha. Cut to ${MAX_RELEASE_CHARS} chars.`)),
   occurred_at: orNull(z.iso.datetime({ offset: true, error: "occurred_at must be an ISO-8601 timestamp, e.g. '2026-10-20T16:09:42Z'" })),
   metadata: orNull(z.record(z.string(), z.unknown(), { error: "metadata must be a flat object, e.g. {\"path\":\"/api/x\"}" })),
 });

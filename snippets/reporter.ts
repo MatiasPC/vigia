@@ -18,19 +18,26 @@ export const MAX_VALUE_CHARS = 300;
 export const MAX_META_BYTES = 4096;
 const MAX_EMAIL_CHARS = 320; // longest match EMAIL_RE can produce is 64 + 1 + 255 + 1 + 24 = 345; cut with some slack
 const MAX_META_KEYS = 200;
+const MAX_KEY_CHARS = 64;
 const MAX_NESTED_NODES = 200;
 
 function isIdLikeKey(key: string): boolean {
   return ID_WORD_RE.test(key) || ID_CAMEL_RE.test(key);
 }
 
-function redactDigits(text: string): string {
-  return text.replace(DIGITS_RE, (m, date?: string) => (date ? m : "[num]"));
+/** Replaces every email with `mark`. */
+export function maskEmails(text: string, mark: string): string {
+  return text.replace(EMAIL_RE, mark);
+}
+
+/** Replaces every long digit run (phones, ids) with `mark`; a leading ISO date is kept. */
+export function maskDigits(text: string, mark: string): string {
+  return text.replace(DIGITS_RE, (m, date?: string) => (date ? m : mark));
 }
 
 function redact(text: string, skipDigits: boolean): string {
-  const noEmail = text.replace(EMAIL_RE, "[email]");
-  return skipDigits ? noEmail : redactDigits(noEmail);
+  const noEmail = maskEmails(text, "[email]");
+  return skipDigits ? noEmail : maskDigits(noEmail, "[num]");
 }
 
 // Cuts before redacting so cost never depends on how much text the caller sent.
@@ -64,9 +71,10 @@ export function redactText(text: string): string {
 /**
  * Redacts, then cuts to `max` chars. The input is pre-cut with slack so cost stays bounded
  * but an email straddling the boundary is still masked whole. Never leaves half a surrogate pair.
+ * `keepDigits` keeps digit runs (for identifiers such as a release sha); emails are always masked.
  */
-export function cutAndRedact(text: string, max: number): string {
-  const out = redactText(text.slice(0, max + MAX_EMAIL_CHARS)).slice(0, max);
+export function cutAndRedact(text: string, max: number, keepDigits = false): string {
+  const out = redact(text.slice(0, max + MAX_EMAIL_CHARS), keepDigits).slice(0, max);
   return /[\ud800-\udbff]$/.test(out) ? out.slice(0, -1) : out;
 }
 
@@ -79,13 +87,22 @@ export function cleanMetadata(meta: unknown): Record<string, string | number | b
   if (meta === null || typeof meta !== "object" || Array.isArray(meta)) return {};
   const out: Record<string, string | number | boolean | null> = {};
   const entries = Object.entries(meta as Record<string, unknown>);
-  for (const [key, value] of entries.slice(0, MAX_META_KEYS)) {
+  for (const [rawKey, value] of entries.slice(0, MAX_META_KEYS)) {
     if (value === undefined) continue;
-    if (SENSITIVE_KEY_RE.test(key)) {
+    // Keys are data too (an email or a phone used as a key): masked like values and clipped.
+    const key = cutAndRedact(rawKey, MAX_KEY_CHARS);
+    if (SENSITIVE_KEY_RE.test(rawKey)) {
       out[key] = "[redacted]";
       continue;
     }
-    if (value === null || typeof value === "number" || typeof value === "boolean") {
+    if (typeof value === "number") {
+      // A phone or document number sent as a number is masked exactly like its string form.
+      const text = String(value);
+      const masked = redactValue(text, isIdLikeKey(rawKey));
+      out[key] = masked === text ? value : masked;
+      continue;
+    }
+    if (value === null || typeof value === "boolean") {
       out[key] = value;
       continue;
     }
@@ -98,7 +115,7 @@ export function cleanMetadata(meta: unknown): Record<string, string | number | b
         str = "[unserializable]";
       }
     }
-    out[key] = redactValue(str, isIdLikeKey(key));
+    out[key] = redactValue(str, isIdLikeKey(rawKey));
   }
   if (entries.length > MAX_META_KEYS) out._truncated = true;
   if (byteLength(JSON.stringify(out)) <= MAX_META_BYTES) return out;

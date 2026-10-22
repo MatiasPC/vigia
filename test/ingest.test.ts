@@ -140,6 +140,39 @@ describe("event ingestion", () => {
     expect(components.find((c: any) => c.component === "render:/leads/:id")).toMatchObject({ documented: false });
   });
 
+  it("keeps emails and long digit runs out of event names, counters and the catalog", async () => {
+    const r = await ingest(tok, { ...ok, service: "web", component: "client:/pacientes/30123456/juan@gmail.com" });
+    expect(r.status).toBe(202);
+    const masked = "client:/pacientes/:num/:email";
+    expect((await lastEvent()).component).toBe(masked);
+    const counter = await env.DB.prepare("SELECT component FROM event_counters").first<{ component: string }>();
+    expect(counter!.component).toBe(masked);
+    const { components } = (await (await agent("/api/v1/projects/adp/components")).json()) as any;
+    expect(components.map((c: any) => c.component)).toEqual([masked]);
+  });
+
+  it("redacts environment and release, and truncates over-length environment, release and ref instead of rejecting", async () => {
+    const r = await ingest(tok, { ...ok, environment: "prod/juan@gmail.com", release: "build-5491155551234 by ana@example.com" });
+    expect(r.status).toBe(202);
+    expect(await lastEvent()).toMatchObject({ environment: "prod/[email]", release: "build-5491155551234 by [email]" });
+
+    const long = await ingest(tok, { ...ok, environment: "e".repeat(40), release: "r".repeat(100), ref: "f".repeat(100) });
+    expect(long.status).toBe(202);
+    const body = (await long.json()) as any;
+    expect(body.refs).toEqual(["f".repeat(64)]);
+    expect(await lastEvent()).toMatchObject({ environment: "e".repeat(32), release: "r".repeat(64), ref: "f".repeat(64) });
+  });
+
+  it("replaces a malformed ref with a fresh short ref", async () => {
+    for (const ref of ["bad ref!", "", "juan@gmail.com"]) {
+      const r = await ingest(tok, { ...ok, ref });
+      expect(r.status).toBe(202);
+      const [got] = ((await r.json()) as any).refs;
+      expect(got).toMatch(/^[0-9a-f]{8}$/);
+      expect((await lastEvent()).ref).toBe(got);
+    }
+  });
+
   it("still rejects a name with nothing usable, with the field", async () => {
     const r = await ingest(tok, { ...ok, component: "!!!" });
     expect(r.status).toBe(422);

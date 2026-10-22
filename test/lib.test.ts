@@ -97,6 +97,30 @@ describe("redaction", () => {
     });
   });
 
+  it("masks a number like its string form, unless the key is identifier-like", () => {
+    expect(cleanMetadata({ documento: 30123456, tel: 5491155551234, whatsapp: 5491155551234, n: 3, ratio: 0.25, user_id: 5491155551234 })).toEqual({
+      documento: "[num]",
+      tel: "[num]",
+      whatsapp: "[num]",
+      n: 3,
+      ratio: 0.25,
+      user_id: 5491155551234,
+    });
+    expect(cleanMetadata({ balance: -5491155551234 })).toEqual({ balance: "-[num]" });
+  });
+
+  it("redacts and clips metadata keys", () => {
+    expect(cleanMetadata({ "juan.perez@gmail.com": "x", "5491155551234": "sent", ["k".repeat(100)]: 1 })).toEqual({
+      "[email]": "x",
+      "[num]": "sent",
+      ["k".repeat(64)]: 1,
+    });
+    const straddling = cleanMetadata({ ["x".repeat(60) + " juan@gmail.com"]: 1 });
+    expect(Object.keys(straddling)[0]).toHaveLength(64);
+    expect(Object.keys(straddling)[0]).not.toContain("juan");
+    expect(cleanMetadata({ "email:juan@gmail.com": "juan@gmail.com" })).toEqual({ "email:[email]": "[redacted]" });
+  });
+
   it("caps metadata size and string length", () => {
     const big = cleanMetadata(Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`k${i}`, "x".repeat(300)])));
     expect(JSON.stringify(big).length).toBeLessThanOrEqual(4096);
@@ -182,6 +206,18 @@ describe("normalizeEventName", () => {
     expect(normalizeEventName("client:/leads/:id")).toBe("client:/leads/:id");
     expect(normalizeEventName("x".repeat(200))).toHaveLength(80);
     expect(normalizeEventName("!!!")).toBe("");
+  });
+
+  it("masks emails and long digit runs so they never become event names", () => {
+    expect(normalizeEventName("client:/pacientes/30123456/juan@gmail.com")).toBe("client:/pacientes/:num/:email");
+    expect(normalizeEventName("bot:send +54 9 11 5555-1234")).toBe("bot:send-:num");
+    expect(normalizeEventName("page:/dni/30.123.456")).toBe("page:/dni/:num");
+    expect(normalizeEventName("30123456/x")).toBe("num/x"); // still starts with a letter or digit
+    expect(normalizeEventName("juan@gmail.com")).toBe("email");
+    expect(normalizeEventName("cron:2026-10-20")).toBe("cron:2026-10-20"); // dates and short numbers stay
+    expect(normalizeEventName("api/v2/123456")).toBe("api/v2/123456");
+    const long = normalizeEventName("x".repeat(75) + "/5491155551234");
+    expect(long).not.toMatch(/\d{7}/);
   });
 
   it("strips a dash left by the 80-char cut", () => {
