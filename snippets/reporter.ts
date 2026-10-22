@@ -1,6 +1,7 @@
-// Vigía reporter, version 1. Copy this file verbatim into your app (Node, Edge, Deno). Zero imports.
+// Vigía reporter, version 2. Copy this file verbatim into your app (Node, Edge, Deno). Zero imports.
 // Source: <hub>/snippets/reporter.ts
-// Never throws, never waits longer than its timeout, never sends raw emails or long digit runs.
+// Never throws, never waits longer than its timeout (+100 ms), never sends raw emails or long digit runs.
+// Sends at most 30 events a minute per process, and pauses for Retry-After when the hub answers 429.
 
 // ── Privacy ──────────────────────────────────────────────────────────────
 
@@ -166,11 +167,20 @@ export const MAX_MESSAGE_CHARS = 1024;
 export const MAX_STACK_CHARS = 16384;
 /** In-flight sends allowed at once; past this, events are only logged to the console. */
 export const MAX_PENDING_SENDS = 50;
+/** Sends allowed per minute per process; past this, events are only logged to the console. */
+export const MAX_SENDS_PER_MINUTE = 30;
 const DEFAULT_TIMEOUT_MS = 2000;
+/** How long past its timeout a send may take when `fetch` ignores the abort signal. */
+const ABORT_GRACE_MS = 100;
+const DEFAULT_PAUSE_MS = 60_000;
+const MAX_PAUSE_MS = 86_400_000;
 
 let config: VigiaConfig = {};
 const pending = new Set<Promise<void>>();
 const reported = new WeakMap<object, string>();
+let pausedUntil = 0; // after a 429, nothing is sent before this time
+let windowStart = 0;
+let sentInWindow = 0;
 
 /** Merges into the current config. Values left unset fall back to environment variables. */
 export function configureVigia(next: VigiaConfig): void {
@@ -244,20 +254,58 @@ function timeoutSignal(ms: number): AbortSignal {
   return c.signal;
 }
 
-async function post(url: string, token: string, body: string, timeoutMs: number): Promise<void> {
+/** Claims one send: false while paused after a 429, or once this minute's sends are spent. */
+function takeSendSlot(): boolean {
+  const now = Date.now();
+  if (now < pausedUntil && pausedUntil - now <= MAX_PAUSE_MS) return false; // second test: the clock went back
+  if (now - windowStart >= 60_000 || now < windowStart) {
+    windowStart = now;
+    sentInWindow = 0;
+  }
+  if (sentInWindow >= MAX_SENDS_PER_MINUTE) return false;
+  sentInWindow++;
+  return true;
+}
+
+/** Retry-After as whole seconds, capped at 24 h; missing or anything else means 60 s. */
+function retryAfterMs(res: Response): number {
   try {
-    const res = await fetch(`${url.replace(/\/+$/, "")}/api/v1/events`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body,
-      signal: timeoutSignal(timeoutMs),
+    const value = res.headers.get("retry-after")?.trim() ?? "";
+    if (/^\d{1,10}$/.test(value)) return Math.min(Number(value) * 1000, MAX_PAUSE_MS);
+  } catch {
+    // unreadable headers: default pause
+  }
+  return DEFAULT_PAUSE_MS;
+}
+
+async function post(url: string, token: string, body: string, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    // Bounds the send even when fetch ignores its abort signal and never settles.
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(Object.assign(new Error("send timed out"), { name: "TimeoutError" })), timeoutMs + ABORT_GRACE_MS);
     });
+    const res = await Promise.race([
+      fetch(`${url.replace(/\/+$/, "")}/api/v1/events`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body,
+        signal: timeoutSignal(timeoutMs),
+      }),
+      deadline,
+    ]);
     try {
       res.body?.cancel().catch(() => {});
     } catch {
       // body already consumed
     }
-    if (!res.ok) console.error(`[vigia] hub responded ${res.status}`);
+    if (res.status === 429) {
+      const ms = retryAfterMs(res);
+      pausedUntil = Math.max(pausedUntil, Date.now() + ms);
+      console.error(`[vigia] hub responded 429; sends paused for ${Math.ceil(ms / 1000)}s`);
+    } else if (!res.ok) {
+      console.error(`[vigia] hub responded ${res.status}`);
+    }
   } catch (e) {
     let name = "Error";
     try {
@@ -266,6 +314,8 @@ async function post(url: string, token: string, body: string, timeoutMs: number)
       // keep default
     }
     console.error(`[vigia] send failed: ${name}`);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -279,7 +329,7 @@ function deliver(
   }
   const url = config.url ?? envVar("VIGIA_URL");
   const token = config.token ?? envVar("VIGIA_INGEST_TOKEN");
-  if (!url || !token || pending.size >= MAX_PENDING_SENDS) return;
+  if (!url || !token || pending.size >= MAX_PENDING_SENDS || !takeSendSlot()) return;
   const payload = {
     service: ev.service,
     component: ev.component,
@@ -342,7 +392,7 @@ export function reportEvent(ev: VigiaEvent): string {
   }
 }
 
-/** Resolves when every in-flight send has settled. Call before a short-lived process exits. */
+/** Resolves when every in-flight send has settled (each within its timeout + 100 ms). Call before a short-lived process exits. */
 export async function flushVigia(): Promise<void> {
   while (pending.size > 0) await Promise.allSettled(Array.from(pending));
 }

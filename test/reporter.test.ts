@@ -1,20 +1,43 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { REPORTER_TS } from "../src/generated/content";
-import { MAX_MESSAGE_CHARS, MAX_PENDING_SENDS, MAX_STACK_CHARS, configureVigia, cutAndRedact, flushVigia, reportError, reportEvent } from "../snippets/reporter";
+import {
+  MAX_MESSAGE_CHARS,
+  MAX_PENDING_SENDS,
+  MAX_SENDS_PER_MINUTE,
+  MAX_STACK_CHARS,
+  configureVigia,
+  cutAndRedact,
+  flushVigia,
+  reportError,
+  reportEvent,
+} from "../snippets/reporter";
 import * as limits from "../src/config";
 import { api } from "./helpers";
 
 const realFetch = globalThis.fetch;
 const ctx = { service: "web", component: "checkout" };
 const reset = () => configureVigia({ url: undefined, token: undefined, waitUntil: undefined, timeoutMs: undefined, log: undefined, environment: undefined, release: undefined });
+const hub = { url: "https://hub.test", token: "vgi_x" };
+const accepted = () => vi.fn(async () => new Response("{}", { status: 202 }));
+const consoleLines = (spy: MockInstance<(...a: unknown[]) => void>) => spy.mock.calls.filter((c) => String(c[0]).startsWith("[vigia] {")).length;
+
+// The reporter keeps per-process state (send window, pause after a 429). Only Date is faked; each test starts
+// two days after the latest time any previous test reached, past any pause (<= 24 h) or send window it left.
+let clock = Date.parse("2030-01-01T00:00:00Z");
+const advance = (ms: number) => vi.setSystemTime(Date.now() + ms);
 
 describe("reporter snippet", () => {
   let errSpy: MockInstance<(...a: unknown[]) => void>;
   beforeEach(() => {
     reset();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    clock += 2 * 86_400_000;
+    vi.setSystemTime(clock);
     errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
   });
   afterEach(() => {
+    clock = Math.max(clock, Date.now());
+    vi.useRealTimers();
     globalThis.fetch = realFetch;
     errSpy.mockRestore();
   });
@@ -141,11 +164,94 @@ describe("reporter snippet", () => {
   it("never throws or hangs when the hub hangs", async () => {
     globalThis.fetch = vi.fn((_u, init) => new Promise((_r, rej) => init.signal.addEventListener("abort", () => rej(new DOMException("t", "TimeoutError"))))) as never;
     configureVigia({ url: "https://hub.test", token: "vgi_x", timeoutMs: 50 });
-    const t0 = Date.now();
+    const t0 = performance.now();
     expect(() => reportError(new Error("boom"), { service: "web", component: "x" })).not.toThrow();
     await flushVigia();
-    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(performance.now() - t0).toBeLessThan(1000);
     expect(errSpy).toHaveBeenCalledWith("[vigia] send failed: TimeoutError");
+  });
+
+  it("settles a send and flushVigia() within timeoutMs + 100 ms even when fetch ignores the abort and never settles", async () => {
+    globalThis.fetch = vi.fn(() => new Promise(() => {})) as never;
+    configureVigia({ ...hub, timeoutMs: 50 });
+    const t0 = performance.now();
+    reportError(new Error("boom"), ctx);
+    await flushVigia();
+    const elapsed = performance.now() - t0;
+    expect(elapsed).toBeGreaterThanOrEqual(50);
+    expect(elapsed).toBeLessThan(50 + 100 + 150); // + scheduling slack
+    expect(errSpy).toHaveBeenCalledWith("[vigia] send failed: TimeoutError");
+  });
+
+  it("clears its deadline timer once a send settles", async () => {
+    globalThis.fetch = accepted() as never;
+    const set = vi.spyOn(globalThis, "setTimeout");
+    const clear = vi.spyOn(globalThis, "clearTimeout");
+    configureVigia(hub);
+    reportError(new Error("fast"), ctx);
+    await flushVigia();
+    const timers = set.mock.results.map((r) => r.value);
+    expect(timers.length).toBeGreaterThan(0);
+    expect(clear.mock.calls.map((c) => c[0])).toEqual(expect.arrayContaining(timers));
+    set.mockRestore();
+    clear.mockRestore();
+  });
+
+  it("pauses after a 429 for the Retry-After seconds; paused events only get their console line", async () => {
+    const f = vi.fn(async () => new Response("{}", { status: 429, headers: { "retry-after": "30" } }));
+    globalThis.fetch = f as never;
+    configureVigia(hub);
+    reportError(new Error("a"), ctx);
+    await flushVigia();
+    expect(f).toHaveBeenCalledTimes(1);
+    expect(errSpy).toHaveBeenCalledWith(expect.stringMatching(/^\[vigia\] hub responded 429/));
+    advance(29_999);
+    reportError(new Error("b"), ctx);
+    await flushVigia();
+    expect(f).toHaveBeenCalledTimes(1);
+    expect(consoleLines(errSpy)).toBe(2);
+    advance(1);
+    reportError(new Error("c"), ctx);
+    await flushVigia();
+    expect(f).toHaveBeenCalledTimes(2);
+  });
+
+  it("pauses 60 s when Retry-After is missing or invalid, and at most 24 h", async () => {
+    configureVigia(hub);
+    for (const [header, pause] of [[null, 60_000], ["soon", 60_000], ["-5", 60_000], ["999999999", 86_400_000]] as const) {
+      advance(2 * 86_400_000);
+      const f = vi.fn(async () => new Response("{}", { status: 429, headers: header === null ? {} : { "retry-after": header } }));
+      globalThis.fetch = f as never;
+      reportError(new Error("first"), ctx);
+      await flushVigia();
+      advance(pause - 1);
+      reportError(new Error("paused"), ctx);
+      await flushVigia();
+      expect(f, String(header)).toHaveBeenCalledTimes(1);
+      advance(1);
+      reportError(new Error("resumed"), ctx);
+      await flushVigia();
+      expect(f, String(header)).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("sends at most 30 events per minute per process; the rest only get their console line", async () => {
+    const f = accepted();
+    globalThis.fetch = f as never;
+    configureVigia(hub);
+    for (let i = 0; i < MAX_SENDS_PER_MINUTE + 10; i++) reportError(new Error(`e${i}`), ctx);
+    await flushVigia();
+    expect(MAX_SENDS_PER_MINUTE).toBe(30);
+    expect(f).toHaveBeenCalledTimes(MAX_SENDS_PER_MINUTE);
+    expect(consoleLines(errSpy)).toBe(MAX_SENDS_PER_MINUTE + 10);
+    advance(59_999);
+    reportError(new Error("same minute"), ctx);
+    await flushVigia();
+    expect(f).toHaveBeenCalledTimes(MAX_SENDS_PER_MINUTE);
+    advance(1);
+    reportError(new Error("next minute"), ctx);
+    await flushVigia();
+    expect(f).toHaveBeenCalledTimes(MAX_SENDS_PER_MINUTE + 1);
   });
 
   it("never throws on hostile input", () => {
@@ -167,6 +273,7 @@ describe("reporter snippet", () => {
 
   it("the served snippet is the tested file", async () => {
     expect(await (await api("/snippets/reporter.ts")).text()).toBe(REPORTER_TS);
+    expect(REPORTER_TS.split("\n")[0]).toBe("// Vigía reporter, version 2. Copy this file verbatim into your app (Node, Edge, Deno). Zero imports.");
     expect(REPORTER_TS).toContain("export function reportError");
     expect(REPORTER_TS).not.toMatch(/^\s*import\s/m);
   });
@@ -190,12 +297,15 @@ describe("reporter snippet", () => {
   it("caps in-flight sends and recovers after flush", async () => {
     globalThis.fetch = vi.fn((_u, init) => new Promise((_r, rej) => init.signal.addEventListener("abort", () => rej(new DOMException("t", "TimeoutError"))))) as never;
     configureVigia({ url: "https://hub.test", token: "vgi_x", timeoutMs: 30 });
-    for (let i = 0; i < 60; i++) reportError(new Error(`e${i}`), ctx);
+    for (let i = 0; i < 30; i++) reportError(new Error(`e${i}`), ctx);
+    advance(60_000); // a new send window while the first 30 are still in flight
+    for (let i = 30; i < 60; i++) reportError(new Error(`e${i}`), ctx);
     expect(globalThis.fetch).toHaveBeenCalledTimes(MAX_PENDING_SENDS);
-    expect(errSpy.mock.calls.filter((c) => String(c[0]).startsWith("[vigia] {")).length).toBe(60);
+    expect(consoleLines(errSpy)).toBe(60);
     await flushVigia();
     const f = vi.fn(async () => new Response("{}", { status: 202 }));
     globalThis.fetch = f as never;
+    advance(60_000);
     reportError(new Error("again"), ctx);
     await flushVigia();
     expect(f).toHaveBeenCalledTimes(1);
