@@ -1,5 +1,6 @@
 import type { ProjectRow } from "../env";
 import { ApiError } from "../http/errors";
+import { normalizeEventName } from "../lib/names";
 import { parseWindow } from "../lib/time";
 import type { EventsQueryInput } from "../schemas";
 import { ingestEvents } from "./ingest";
@@ -86,7 +87,8 @@ export async function listEvents(
     const v = q[key];
     if (v !== undefined) {
       where.push(`e.${key} = ?`);
-      args.push(v);
+      // Names are stored normalized (render:/leads/[id] -> render:/leads/:id), so filters are normalized the same way.
+      args.push(key === "service" || key === "component" ? normalizeEventName(v) : v);
     }
   }
   if (q.since !== undefined || q.until !== undefined) {

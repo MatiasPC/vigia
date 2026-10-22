@@ -111,8 +111,8 @@ describe("event queries", () => {
     expect(counts[0]).toBe(4);
   });
 
-  it("takes the representative row and last_seen from within the window", async () => {
-    await seed(tok, [{ ...base, message: "old text 1", occurred_at: ago(30) }]);
+  it("takes the representative row, last_seen and the sample event from within the window", async () => {
+    const old = await seed(tok, [{ ...base, message: "old text 1", occurred_at: ago(30) }]);
     await seed(tok, [{ ...base, message: "old text 2", occurred_at: ago(2) }]);
     const until = ago(20);
     const g = await json(await agent(`/api/v1/events/groups?project=adp&since=48h&until=${until}`));
@@ -120,6 +120,15 @@ describe("event queries", () => {
     expect(g.groups[0].message).toBe("old text 1");
     expect(g.groups[0].count_in_window).toBe(1);
     expect(g.groups[0].last_seen <= until).toBe(true);
+    expect(g.groups[0].sample_event_id).toBe(old.ids[0]);
+  });
+
+  it("normalizes service and component filters the way ingest normalizes names", async () => {
+    await seed(tok, [{ ...base, service: "web", component: "render:/leads/[id]", occurred_at: ago(1) }]);
+    const q = `service=WEB&component=${encodeURIComponent("render:/leads/[id]")}`;
+    expect((await json(await agent(`/api/v1/events?${q}`))).events).toHaveLength(1);
+    const g = await json(await agent(`/api/v1/events/groups?${q}`));
+    expect(g.groups.map((x: any) => x.component)).toEqual(["render:/leads/:id"]);
   });
 
   it("scans event_counters via the (project_id, hour) index with and without a project", async () => {
