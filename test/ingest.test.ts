@@ -426,6 +426,13 @@ describe("rate limit and daily budget", () => {
     });
   });
 
+  it("a refused batch that does not fit does not block a smaller one that does", async () => {
+    expect((await consumeRateLimit(env.DB, "rl-g", 20, T)).ok).toBe(true);
+    expect(await consumeRateLimit(env.DB, "rl-g", 50, T)).toMatchObject({ ok: false, limit: "minute" });
+    expect((await consumeRateLimit(env.DB, "rl-g", RATE_LIMIT_PER_MINUTE - 20, T)).ok).toBe(true);
+    expect(await consumeRateLimit(env.DB, "rl-g", 1, T)).toMatchObject({ ok: false, limit: "minute" });
+  });
+
   it("answers a repeated refusal from memory, without touching D1", async () => {
     await consumeRateLimit(env.DB, "rl-f", RATE_LIMIT_PER_MINUTE, T);
     const m = meteredDb();

@@ -112,7 +112,7 @@ export const EventIn = z.object({
   message: z.string({ error: "message is required: say what went wrong in one line" }).min(1, "message is required: say what went wrong in one line"),
   stack: orNull(z.string()),
   // Over-length values are cut, never rejected (an error must never be lost over a label); see services/ingest.ts.
-  ref: orNull(z.string().describe(`Optional short code to show users, ${MAX_REF_CHARS} chars of A-Z a-z 0-9 _ - at most; anything else is replaced by a fresh 8-char ref.`)),
+  ref: orNull(z.string().describe(`Optional short code to show users: A-Z a-z 0-9 _ -, cut to ${MAX_REF_CHARS} chars. Any other value is replaced by a fresh 8-char ref.`)),
   environment: orNull(z.string().describe(`Optional, e.g. 'production'. Cut to ${MAX_ENVIRONMENT_CHARS} chars.`)),
   release: orNull(z.string().describe(`Optional release id, e.g. a commit sha. Cut to ${MAX_RELEASE_CHARS} chars.`)),
   occurred_at: orNull(z.iso.datetime({ offset: true, error: "occurred_at must be an ISO-8601 timestamp, e.g. '2026-10-20T16:09:42Z'" })),

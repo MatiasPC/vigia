@@ -257,7 +257,8 @@ function timeoutSignal(ms: number): AbortSignal {
 /** Claims one send: false while paused after a 429, or once this minute's sends are spent. */
 function takeSendSlot(): boolean {
   const now = Date.now();
-  if (now < pausedUntil && pausedUntil - now <= MAX_PAUSE_MS) return false; // second test: the clock went back
+  // A pause longer than the 24 h cap can only mean the clock went back: ignore it rather than go silent.
+  if (now < pausedUntil && pausedUntil - now <= MAX_PAUSE_MS) return false;
   if (now - windowStart >= 60_000 || now < windowStart) {
     windowStart = now;
     sentInWindow = 0;

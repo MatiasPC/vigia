@@ -20,8 +20,8 @@ const DAY_COUNT = `(COALESCE((SELECT count FROM rate_limits WHERE project_id = ?
   + COALESCE((SELECT SUM(count) FROM rate_limits WHERE project_id = ?1 AND minute >= ?4 AND minute < ?5), 0))`;
 const OVER = "EXISTS (SELECT 1 FROM rate_limits WHERE project_id = ?1 AND minute = ?6)";
 
-// Per-isolate memory of refusals, so a storm is answered without touching D1. An optimisation only:
-// a fresh isolate asks D1, which stays the source of truth.
+// Per-isolate memory of refusals, so a storm is answered without touching D1. An optimisation only: it holds
+// a project only while D1 would refuse every request too (a full minute, a closed day), and a fresh isolate asks D1.
 const refusedMinute = new Map<string, string>(); // project id -> minute bucket
 const refusedDay = new Map<string, string>(); // project id -> UTC day
 
@@ -46,7 +46,7 @@ export async function consumeRateLimit(db: D1Database, projectId: string, n: num
 
   const keys = [projectId, minute, `day:${day}`, `${day}T00:00`, `${day}T24:00`, `day:${day}:over`];
   const [state, taken] = await db.batch<Record<string, number>>([
-    db.prepare(`SELECT ${DAY_COUNT} AS day_count, ${OVER} AS over`).bind(...keys),
+    db.prepare(`SELECT ${MINUTE_COUNT} AS minute_count, ${DAY_COUNT} AS day_count, ${OVER} AS over`).bind(...keys),
     db
       .prepare(
         `INSERT INTO rate_limits (project_id, minute, count)
@@ -68,7 +68,8 @@ export async function consumeRateLimit(db: D1Database, projectId: string, n: num
     refusedDay.set(projectId, day);
     return refusal("day", now, !s?.over && (await claimOverMarker(db, projectId, `day:${day}:over`)));
   }
-  refusedMinute.set(projectId, minute);
+  // A batch that does not fit leaves room for a smaller one: remember only a full minute.
+  if ((s?.minute_count ?? 0) >= RATE_LIMIT_PER_MINUTE) refusedMinute.set(projectId, minute);
   return refusal("minute", now);
 }
 
