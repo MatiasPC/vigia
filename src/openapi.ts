@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DAILY_EVENT_BUDGET, MAX_STORED_PER_FINGERPRINT_HOUR, RATE_LIMIT_PER_MINUTE } from "./config";
 import {
   ComponentKey,
   ComponentsUpsert,
@@ -57,6 +58,10 @@ const COMMON_ERRORS = {
   "403": errorResponse("Wrong token type (agent token vs vgi_ ingest token)."),
 };
 const VALIDATION = { "422": errorResponse("Invalid field; the message says what to send instead.") };
+const RETRY_AFTER = { "Retry-After": { description: "Seconds to wait before sending again.", schema: { type: "integer" } } };
+const LIMITS =
+  `rate_limited: over ${RATE_LIMIT_PER_MINUTE} events/minute for this project. ` +
+  `daily_budget_exceeded: over ${DAILY_EVENT_BUDGET} events this UTC day; refused until 00:00 UTC. Refused events are not stored or counted.`;
 const NOT_FOUND = { "404": errorResponse("Unknown project, event or component.") };
 
 export function buildOpenApi(baseUrl: string): Json {
@@ -185,7 +190,14 @@ export function buildOpenApi(baseUrl: string): Json {
           summary: "Store a test log event for the project. Proves connectivity only, not the app's reporter.",
           security: agent,
           parameters: [slugParam],
-          responses: { "201": ok("The stored test event."), ...COMMON_ERRORS, ...NOT_FOUND },
+          responses: {
+            "201": ok("The stored test event."),
+            ...COMMON_ERRORS,
+            ...NOT_FOUND,
+            "429": errorResponse(
+              `test_event_not_stored: more than ${MAX_STORED_PER_FINGERPRINT_HOUR} test events this hour (counted, not stored; retry next hour). Also the project's ingest limits: ${LIMITS}`,
+            ),
+          },
         },
       },
       "/api/v1/events": {
@@ -202,11 +214,14 @@ export function buildOpenApi(baseUrl: string): Json {
             },
           },
           responses: {
-            "202": ok("{accepted, ids}", { accepted: 1, ids: ["evt_..."] }),
+            "202": ok(
+              `{accepted, stored, ids, refs}: one id and ref per event, in order; ids[i] is null for an event that was counted but not stored (past ${MAX_STORED_PER_FINGERPRINT_HOUR} of the same error in an hour).`,
+              { accepted: 1, stored: 1, ids: ["evt_..."], refs: ["a1b2c3d4"] },
+            ),
             ...COMMON_ERRORS,
             ...VALIDATION,
             "413": errorResponse("Body larger than 256 KB."),
-            "429": errorResponse("Rate limit for this project (300 events/minute)."),
+            "429": { ...errorResponse(LIMITS), headers: RETRY_AFTER },
           },
         },
         get: {

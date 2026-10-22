@@ -4,7 +4,7 @@ Hub: {{BASE_URL}}
 
 You are a coding agent. Your human asked you to integrate **Vigía** into the project in your working directory. Vigía is a small error hub: the app reports unexpected errors to it, and AI agents (you, later) read them through MCP or REST. Follow this guide end to end. Ask the human for **nothing** except the agent token, and only if you do not have it (step 2).
 
-This guide is about 47 KB. If your fetch tool truncates or summarises it, download it to a temporary directory outside the repo (`curl -fsSL {{BASE_URL}}/integrate.md -o "$TMPDIR/vigia-integrate.md"`) and read it in parts: sections 1-5, your stack's recipes in 6, then 7-10.
+This guide is about 50 KB. If your fetch tool truncates or summarises it, download it to a temporary directory outside the repo (`curl -fsSL {{BASE_URL}}/integrate.md -o "$TMPDIR/vigia-integrate.md"`) and read it in parts: sections 1-5, your stack's recipes in 6, then 7-10.
 
 ## 1. Goal and definition of done
 
@@ -40,7 +40,7 @@ Read the codebase and decide the catalog. Every event carries a `service` and a 
 
 - **service** = the layer: `web`, `api`, `bot`, `email`, `cron`, `edge`, `db`...
 - **component** = a concrete part inside a service: `home`, `login`, `whatsapp-send`, `brevo-sync`, `import-csv`, `stripe-webhook`. One component per cohesive piece of code you might want to fix on its own.
-- Rules for both: lowercase; pattern `^[a-z0-9][a-z0-9._:/-]*$`; at most 80 characters. Anything else is rejected with 422, so sanitize any dynamic value (see the route helper in step 6).
+- Rules for both: lowercase; pattern `^[a-z0-9][a-z0-9._:/-]*$`; at most 80 characters. The catalog rejects any other name with 422. Event names are normalized instead (step 6), so an error is never lost over its name, but sanitize dynamic values anyway (`safeComponent` in step 6) so events match their catalog rows.
 - Each component needs a **one-line description** (what it does, at most 300 characters) and optionally its source `paths` (at most 20).
 
 Check first whether the project already exists: `list_projects` (`GET /api/v1/projects`).
@@ -130,6 +130,13 @@ mkdir -p lib/vigia && curl -fsSL {{BASE_URL}}/snippets/reporter.ts -o lib/vigia/
 | `reportEvent({ service, component, message, type?, severity?, metadata?, ref? }): string` | For things that are not exceptions (e.g. a webhook rejected, a job found nothing). |
 | `await flushVigia()` | Resolves when in-flight sends finish (bounded by the timeout). |
 
+**Limits and back-off.** The hub accepts at most **60 events a minute** and **2000 per UTC day** for each project, and refuses the rest with HTTP `429`, storing and counting nothing:
+
+- `rate_limited`: over the minute limit. The `Retry-After` header says how many seconds until the next minute.
+- `daily_budget_exceeded`: the day's budget is spent, and events are refused until 00:00 UTC (`Retry-After` counts down to it). The first refusal of the day stores one `critical` event in the project (service `vigia`, component `ingest-budget`), so someone notices.
+
+The reporter backs off by itself: after a `429` it sends nothing until `Retry-After` has passed (60 s if the header is missing), and it sends at most 30 events a minute per process. Skipped events still get their `[vigia]` console line. Code that posts to the hub without the reporter must do the same. This is one more reason to report only unexpected errors.
+
 `severity` is `info`, `warning`, `error` (default) or `critical`. Use **`critical` only when the product is down for users or an integration credential is dead** (expired token, revoked API key, `401`/`403` from a provider the app depends on). A single failed request is `error`; something degraded but working is `warning`. A missing required secret or config value (an integration cannot run at all) is `critical`.
 
 Next to the reporter, create one project wrapper that holds the project's conventions: configuration, the expected-vs-unexpected rule, and a helper that always reports with a valid component name. The recipes below show it for each stack.
@@ -138,7 +145,7 @@ Next to the reporter, create one project wrapper that holds the project's conven
 
 Only **unexpected** errors are reported. Expected errors are the app working as designed, and reporting them drowns the real ones.
 
-- **Expected, do not report:** validation errors (zod/yup/form validation), permission/auth denials (RLS, `42501`, "not allowed"), business-rule errors the code throws on purpose (a plain `new Error("The slot is already taken")` in code whose message the user reads, domain error classes), duplicate / constraint violations (Postgres `23502`, `23503`, `23505`, `23514`, `23P01`), "no row found" from `.single()` (`PGRST116`), and a provider's normal "no" (e.g. "this number has no WhatsApp").
+- **Expected, do not report:** validation errors (zod/yup/form validation), permission/auth denials (RLS, `42501`, "not allowed", a Supabase `AuthApiError` with a 4xx `status` such as `invalid_credentials`), business-rule errors the code throws on purpose (a plain `new Error("The slot is already taken")` in code whose message the user reads, domain error classes), duplicate / constraint violations (Postgres `23502`, `23503`, `23505`, `23514`, `23P01`), "no row found" from `.single()` (`PGRST116`), and a provider's normal "no" (e.g. "this number has no WhatsApp").
 - **Unexpected, report:** failures of integrations (a plain `throw new Error("token " + res.status)` for a provider response counts here: make it an `IntegrationError`, see the classifier below), native errors (`TypeError`, `RangeError`, `ReferenceError`, `SyntaxError`: always bugs), network failures (`fetch failed`), timeouts and aborts, errors from third-party integrations (Meta, Stripe, Brevo, Supabase Auth being down), infrastructure database errors (connection, timeout, deadlock, syntax, missing column), and anything that is not an `Error` at all.
 
 This is the pattern used by the reference implementation (its `lib/observability/errores.ts`); the classifier in step 6 inlines it so you do not need that repo.
@@ -203,9 +210,12 @@ const EXPECTED_PG = new Set(["42501", "P0001", "P0002", "23502", "23503", "23505
 /** True when the error is the app working as designed (validation, permission, business rule). */
 export function isExpectedError(e: unknown, opts: ClassifyOptions = {}): boolean {
   if (e && typeof e === "object") {
-    const { name, code, expected, details, hint } = e as Record<string, unknown>;
+    const { name, code, expected, details, hint, status } = e as Record<string, unknown>;
     if (name === "ZodError" || expected === true) return true;
     if (name === "IntegrationError") return false; // checked before the plain-Error rule on purpose
+    // Supabase Auth saying no (wrong password, unconfirmed email, weak password). AuthRetryableFetchError and
+    // AuthUnknownError (Auth unreachable) are other classes, so they stay unexpected.
+    if (name === "AuthApiError" && typeof status === "number" && status < 500) return true;
     if (typeof code === "string" && code) return EXPECTED_PG.has(code);
     // supabase-js wraps network failures in a PostgREST-shaped error with no code: that is infrastructure.
     if (details !== undefined && hint !== undefined) return false;
@@ -279,6 +289,8 @@ export const onRequestError: Instrumentation.onRequestError = async (err, reques
       // One catch-all catalog component keeps the catalog small. routePath is the pattern (/leads/[id]),
       // never the real URL: no ids, no query string.
       component: "unhandled",
+      // The digest is what the error screen shows the user; as the ref, list_events {ref} finds this event.
+      ref: error.digest,
       metadata: { route: context.routePath, routeType: context.routeType, digest: error.digest, method: request.method },
     },
     { plainErrorsExpected: false }, // nothing caught this error, so it is a failure whatever its class
@@ -375,7 +387,7 @@ export async function POST(req: Request): Promise<Response> {
 
   const digest = clip(data.digest, 64);
   // Server-originated error (it has a digest) and already reported by onRequestError: do not report it twice.
-  // The digest is stored in that server event's metadata, so the user can quote it.
+  // That server event's ref is the digest, so the code the user quotes finds it.
   if (SERVER_HOOK_INSTALLED && digest) return NextResponse.json({ ref: digest }, { headers: { "Cache-Control": "no-store" } });
 
   // The ref the error screen already shows (made by the app's own helper), if well-formed; anything else is ignored.
@@ -387,7 +399,8 @@ export async function POST(req: Request): Promise<Response> {
     type: "error",
     severity: "error",
     message: clip(data.message, 300) ?? "Client error",
-    metadata: { path: normalizePath(clip(data.path, 200)), origin: "client-error" },
+    // A digest here means no server hook reported this error: keep it to match the server's own logs.
+    metadata: { path: normalizePath(clip(data.path, 200)), origin: "client-error", ...(digest ? { digest } : {}) },
   });
   await flushVigia();
   return NextResponse.json({ ref }, { headers: { "Cache-Control": "no-store" } });
@@ -396,7 +409,9 @@ export async function POST(req: Request): Promise<Response> {
 
 Register `web` / `client-error` ("Errors caught by browser error screens") in the catalog. If the project already has a client-side reporting helper, point it at this route instead of adding a second one.
 
-The route accepts an optional `ref` (the app's own ref, shown on the error screen). It is a correlation code, not proof of anything: callers can pick it, so nothing should trust it. When `SERVER_HOOK_INSTALLED` is true and the error carries a `digest`, the route returns before using `ref`, so an app ref is dropped for server-origin errors; the server hook already reported that error, find it by `metadata.digest`.
+The route accepts an optional `ref` (the app's own ref, shown on the error screen). It is a correlation code, not proof of anything: callers can pick it, so nothing should trust it. When `SERVER_HOOK_INSTALLED` is true and the error carries a `digest`, the route returns before using `ref`, so an app ref is dropped for server-origin errors; the server hook already reported that error with the digest as its `ref`, so `list_events {ref: "<digest>"}` finds it. With `SERVER_HOOK_INSTALLED` false, the digest goes into the event's `metadata`.
+
+The same-origin check only keeps other sites' browsers out; it is not authentication (any script can send any `Origin`), so the real defence against a flood is the hub's per-project budget (step 5), which caps what it can cost.
 
 Browser helper, `lib/vigia/report-client.ts` (no secrets, safe in client components):
 
@@ -654,7 +669,7 @@ Events must carry **no personal data and no message contents**. Concretely:
 - Do not send stacks from the browser (the client-error route above sends none).
 - These rules govern what you send to Vigía. Do not change what the app already stores or logs on its own (DB error columns, console output). If you think that leaks personal data, say so in your final report instead.
 
-What is redacted automatically, as a safety net and not as permission: the reporter masks emails (`[email]`) and runs of 7+ digits (`[num]`), replaces values of sensitive metadata keys (anything like `password`, `secret`, `token`, `api_key`, `authorization`, `cookie`, `email`, `phone`, `dni`, `to`, `from`, `body`, `text`, `content`) with `[redacted]`, clips values to 300 characters, and the hub applies the same masking again on arrival. Identifier-like keys (`...Id`, `ref`, `sha`, `digest`, `release`, `version`) keep their digits.
+What is redacted automatically, as a safety net and not as permission: the reporter masks emails (`[email]`) and runs of 7+ digits (`[num]`) in messages, stacks, metadata values (numbers too) and metadata keys, replaces values of sensitive metadata keys (anything like `password`, `secret`, `token`, `api_key`, `authorization`, `cookie`, `email`, `phone`, `dni`, `to`, `from`, `body`, `text`, `content`) with `[redacted]`, clips values to 300 characters and keys to 64, and the hub applies the same masking again on arrival. Identifier-like keys (`...Id`, `ref`, `sha`, `digest`, `release`, `version`) keep their digits. The hub also turns emails and long digit runs in `service` / `component` names into `:email` / `:num`, redacts `environment` the same way, and masks emails in `release`.
 
 ## 9. Leave a `## Vigía` block in the project's CLAUDE.md / AGENTS.md
 
@@ -692,7 +707,7 @@ Service / component catalog (these names are the shared convention with the feed
    It answers `{"ref":"…"}`. For Edge Functions or Node, call an endpoint that throws, or add a temporary dev-only path that calls `reportError(new Error("vigia smoke test"), { service, component })`, then remove it.
 3. Read it back: `list_events {project: "<slug>", since: "10m"}` (REST: `GET {{BASE_URL}}/api/v1/events?project=<slug>&since=10m`). Confirm your event is there with the **expected `service` and `component`**, your `ref`, and `environment` `development`.
    - `since` accepts `30m`, `24h`, `7d` or an ISO timestamp. `list_events` is exact; `list_event_groups` counts per hour (window edges round to whole hours), so use `list_events` to verify a fresh event.
-   - Nothing shows up? Check the app's console for `[vigia]` lines (`hub responded 401` = the ingest token is missing, invalid or revoked; `hub responded 403` = the agent token or another wrong token type was used; `send failed` = wrong `VIGIA_URL` or network), then that the env file was loaded (restart the dev server after editing it).
+   - Nothing shows up? Check the app's console for `[vigia]` lines (`hub responded 401` = the ingest token is missing, invalid or revoked; `hub responded 403` = the agent token or another wrong token type was used; `hub responded 429` = the project is over its minute limit or daily budget (step 5) and the reporter is paused, so look at `list_event_groups` for what is flooding; `send failed` = wrong `VIGIA_URL` or network), then that the env file was loaded (restart the dev server after editing it).
 4. Optionally run `send_test_event {slug}` to confirm the hub path independently.
 5. Remove any temporary dev-only code.
 6. Run the project's own typecheck, lint and build (`npx tsc --noEmit`, `npm run lint`, `npm run build`, or what the project uses) and fix what your changes broke. All must pass before you report.

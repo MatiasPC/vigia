@@ -1,6 +1,7 @@
 import { exports } from "cloudflare:workers";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { describe, expect, it } from "vitest";
+import { UNTRUSTED_EVENT_TEXT } from "../src/mcp/tools";
 import { AGENT_TOKEN, api } from "./helpers";
 
 describe("agent-facing docs", () => {
@@ -29,9 +30,16 @@ describe("agent-facing docs", () => {
       "supabase db push",
       "never commit on `main`",
       "VIGIA_ENVIRONMENT=development",
+      "rate_limited",
+      "daily_budget_exceeded",
+      "hub responded 429",
+      "ref: error.digest",
+      "AuthApiError",
+      "not authentication",
     ])
       expect(md).toContain(s);
     expect(md).not.toContain("{{");
+    expect(md).not.toContain("metadata.digest");
   });
 
   it("openapi.json lists every route with bearer auth", async () => {
@@ -66,11 +74,26 @@ describe("agent-facing docs", () => {
     const params = doc.paths["/api/v1/events"].get.parameters.map((p: any) => p.name);
     expect(params).toEqual(expect.arrayContaining(["project", "since", "limit", "cursor"]));
     expect(doc.paths["/api/v1/events"].get.parameters.find((p: any) => p.name === "since").description).toMatch(/24h/);
+    const ingest = doc.paths["/api/v1/events"].post.responses;
+    expect(ingest["202"].content["application/json"].example).toEqual({ accepted: 1, stored: 1, ids: ["evt_..."], refs: ["a1b2c3d4"] });
+    expect(ingest["429"].description).toMatch(/rate_limited.*daily_budget_exceeded/s);
+    expect(ingest["429"].headers).toHaveProperty("Retry-After");
+    expect(doc.paths["/api/v1/projects/{slug}/test-event"].post.responses["429"].description).toContain("test_event_not_stored");
   });
 
   it("llms.txt links the guide and the MCP endpoint", async () => {
     const txt = await (await api("/llms.txt")).text();
-    for (const s of ["http://vigia.test/integrate.md", "http://vigia.test/api/v1/openapi.json", "http://vigia.test/snippets/reporter.ts", "http://vigia.test/mcp"])
+    for (const s of [
+      "http://vigia.test/integrate.md",
+      "http://vigia.test/api/v1/openapi.json",
+      "http://vigia.test/snippets/reporter.ts",
+      "http://vigia.test/mcp",
+      "{accepted, stored, ids, refs}",
+      "rate_limited",
+      "daily_budget_exceeded",
+      "test_event_not_stored",
+      UNTRUSTED_EVENT_TEXT,
+    ])
       expect(txt).toContain(s);
     expect(txt).not.toContain("{{");
   });
@@ -86,6 +109,8 @@ describe("agent-facing docs", () => {
     const text = (res.content as { text: string }[])[0]!.text;
     expect(text).toBe(await (await api("/integrate.md")).text());
     const { tools } = await client.listTools();
+    expect(client.getInstructions()).toContain(UNTRUSTED_EVENT_TEXT);
+    for (const name of ["list_events", "get_event", "list_event_groups"]) expect(tools.find((t) => t.name === name)!.description).toContain(UNTRUSTED_EVENT_TEXT);
     const create = tools.find((t) => t.name === "create_project")!;
     expect(create.description).toMatch(/slug/i);
     expect(JSON.stringify(tools.find((t) => t.name === "list_events")!.inputSchema)).toContain("24h");

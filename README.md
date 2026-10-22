@@ -1,6 +1,6 @@
 # Vigía
 
-A small, self-hosted error hub for AI agents. Your apps report unexpected errors to it; coding agents (Claude Code, Codex, ...) read, triage and manage everything through MCP or a REST API. It runs on a single Cloudflare Worker with D1, and fits the free tier.
+A small, self-hosted error hub for AI agents. Your apps report unexpected errors to it; coding agents (Claude Code, Codex, ...) read, triage and manage everything through MCP or a REST API. It runs on a single Cloudflare Worker with D1 on Cloudflare's free plan, with per-project ingest limits (60 events a minute, 2000 a day) so one project's error storm cannot use up the free quotas; see [Limits](#limits).
 
 - **Ingest**: `POST /api/v1/events` with a per-project `vgi_...` token. Events are grouped by fingerprint and redacted for emails and long digit runs.
 - **Agent API + MCP**: projects, a service/component catalog, events, groups, tokens. Ten MCP tools mirror the REST API.
@@ -61,6 +61,17 @@ claude mcp add --transport http vigia https://<your-hub>/mcp --header "Authoriza
 
 Other agents can use the same information by URL: `/llms.txt` (API map), `/integrate.md`, `/api/v1/openapi.json`. A Claude Code skill that triggers on "integrate Vigía" lives in [`skills/vigia`](skills/vigia/SKILL.md): copy it to `~/.claude/skills/vigia/`.
 
+## Limits
+
+Each project may send **60 events a minute** and **2000 events per UTC day**. These keep the hub inside the free D1 and Workers quotas even during an error storm, or if someone floods an app's public client-error route.
+
+| Past the limit | The hub answers |
+| --- | --- |
+| 60 events in the current minute | `429 rate_limited`, `Retry-After` = seconds until the next minute |
+| 2000 events today (UTC) | `429 daily_budget_exceeded` until 00:00 UTC, `Retry-After` = seconds until then. The first refusal of the day stores one `critical` event in the project (`vigia` / `ingest-budget`), so you find out |
+
+Refused events are neither stored nor counted, and refusals write nothing to D1 apart from that one alert. The reporter backs off by itself: after a 429 it pauses for `Retry-After`, and it sends at most 30 events a minute per process (the rest only go to the app's console). Both numbers are constants in `src/config.ts` (`RATE_LIMIT_PER_MINUTE`, `DAILY_EVENT_BUDGET`).
+
 ## Tokens
 
 | Token | Format | Use |
@@ -82,7 +93,7 @@ MIT, see [LICENSE](LICENSE).
 
 ## Español
 
-Vigía es un hub de errores chico y autoalojado, pensado para agentes de IA. Tus apps le reportan los errores inesperados y los agentes de código (Claude Code, Codex, ...) los leen, los priorizan y administran todo por MCP o por una API REST. Corre en un único Cloudflare Worker con D1 y entra en el plan gratuito.
+Vigía es un hub de errores chico y autoalojado, pensado para agentes de IA. Tus apps le reportan los errores inesperados y los agentes de código (Claude Code, Codex, ...) los leen, los priorizan y administran todo por MCP o por una API REST. Corre en un único Cloudflare Worker con D1 en el plan gratuito de Cloudflare, con límites de ingesta por proyecto (60 eventos por minuto y 2000 por día) para que la tormenta de errores de un proyecto no agote las cuotas gratis; ver [Límites](#límites).
 
 - **Ingesta**: `POST /api/v1/events` con un token `vgi_...` por proyecto. Los eventos se agrupan por fingerprint y se les tapan los emails y las secuencias largas de dígitos.
 - **API de agente + MCP**: proyectos, catálogo de service/component, eventos, grupos y tokens. Diez tools MCP replican la API REST.
@@ -124,6 +135,17 @@ claude mcp add --transport http vigia https://<tu-hub>/mcp --header "Authorizati
 ```
 
 La skill de Claude Code que se activa con "integrá Vigía" está en [`skills/vigia`](skills/vigia/SKILL.md): copiala a `~/.claude/skills/vigia/`.
+
+### Límites
+
+Cada proyecto puede mandar **60 eventos por minuto** y **2000 eventos por día UTC**. Así el hub se mantiene dentro de las cuotas gratis de D1 y Workers aunque haya una tormenta de errores o alguien inunde la ruta pública de errores de cliente de una app.
+
+| Pasado el límite | El hub responde |
+| --- | --- |
+| 60 eventos en el minuto actual | `429 rate_limited`, `Retry-After` = segundos hasta el minuto siguiente |
+| 2000 eventos en el día (UTC) | `429 daily_budget_exceeded` hasta las 00:00 UTC, `Retry-After` = segundos hasta entonces. El primer rechazo del día guarda un evento `critical` en el proyecto (`vigia` / `ingest-budget`), para que te enteres |
+
+Los eventos rechazados no se guardan ni se cuentan, y los rechazos no escriben nada en D1 salvo ese único aviso. El reporter se frena solo: después de un 429 hace una pausa de `Retry-After`, y manda como mucho 30 eventos por minuto por proceso (el resto solo va a la consola de la app). Los dos números son constantes en `src/config.ts` (`RATE_LIMIT_PER_MINUTE`, `DAILY_EVENT_BUDGET`).
 
 ### Hoja de ruta
 
