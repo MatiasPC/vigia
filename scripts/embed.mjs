@@ -1,5 +1,5 @@
 // Embeds the agent-facing content files into a generated TS module so the Worker can serve them.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -12,5 +12,10 @@ const out =
   `export const LLMS_TXT: string = ${JSON.stringify(read("content/llms.txt"))};\n` +
   `export const REPORTER_TS: string = ${JSON.stringify(read("snippets/reporter.ts"))};\n`;
 
-mkdirSync(resolve(root, "src/generated"), { recursive: true });
-writeFileSync(resolve(root, "src/generated/content.ts"), out);
+// `wrangler dev` re-runs this script on any change under src/ (build.watch_dir), and src/generated is under
+// src/: writing an unchanged file would trigger another build, forever.
+const target = resolve(root, "src/generated/content.ts");
+if (!existsSync(target) || readFileSync(target, "utf8") !== out) {
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, out);
+}

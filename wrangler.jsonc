@@ -12,5 +12,5 @@
       "migrations_dir": "migrations"
     }
   ],
-  "build": { "command": "node scripts/embed.mjs", "watch_dir": ["content", "snippets"] }
+  "build": { "command": "node scripts/embed.mjs", "watch_dir": ["src", "content", "snippets"] }
 }
