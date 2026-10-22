@@ -92,7 +92,8 @@ describe("event queries", () => {
   });
 
   it("returns top-N groups ordered by severity then count, with exact totals", async () => {
-    const words = Array.from({ length: 30 }, (_, i) => `${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}word`);
+    // 24 words x 1-4 events = 60 events: within one minute's rate limit.
+    const words = Array.from({ length: 24 }, (_, i) => `${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}word`);
     const events: unknown[] = [];
     words.forEach((w, i) => {
       for (let n = 0; n <= i % 4; n++) events.push({ ...base, message: `${w} exploded`, severity: i === 7 ? "critical" : "error", occurred_at: ago(1) });

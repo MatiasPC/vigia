@@ -1,8 +1,11 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
-import { RATE_LIMIT_EVENTS_PER_MINUTE } from "../src/config";
+import { DAILY_EVENT_BUDGET, RATE_LIMIT_PER_MINUTE } from "../src/config";
+import type { ProjectRow } from "../src/env";
+import { ApiError } from "../src/http/errors";
+import { ingestEvents } from "../src/services/ingest";
 import { consumeRateLimit } from "../src/services/ratelimit";
-import { AGENT_TOKEN, api, resetDb } from "./helpers";
+import { AGENT_TOKEN, api, meteredDb, resetDb } from "./helpers";
 
 const agent = (path: string, method = "GET", body?: unknown) => api(path, { method, token: AGENT_TOKEN, body });
 const ingest = (token: string, body: unknown) => api("/api/v1/events", { method: "POST", token, body });
@@ -16,7 +19,30 @@ async function mkProject(slug = "adp"): Promise<string> {
 }
 
 const ok = { service: "bot", component: "whatsapp-send", type: "error", message: "boom" };
-const batchOf50 = (tag = "a") => Array.from({ length: 50 }, (_, i) => ({ ...ok, message: `${tag} failure ${"x".repeat(i)}q${i}` }));
+
+// Fixed clock for limiter tests: 30 s into a minute, 7 h 50 min 30 s before the next 00:00 UTC.
+const T = new Date("2026-10-20T16:09:30.000Z");
+const SECONDS_TO_MIDNIGHT = 7 * 3600 + 50 * 60 + 30;
+const projectRow = async () => (await env.DB.prepare("SELECT * FROM projects WHERE slug = 'adp'").first<ProjectRow>())!;
+const setDay = (projectId: string, n: number) =>
+  env.DB.prepare(
+    "INSERT INTO rate_limits (project_id, minute, count) VALUES (?, 'day:2026-10-20', ?) ON CONFLICT(project_id, minute) DO UPDATE SET count = excluded.count",
+  )
+    .bind(projectId, n)
+    .run();
+const limitRows = async (projectId: string) =>
+  (await env.DB.prepare("SELECT minute, count FROM rate_limits WHERE project_id = ? ORDER BY minute").bind(projectId).all()).results;
+
+/** Awaits an ingest that must be refused and returns its ApiError. */
+async function refusal(p: Promise<unknown>): Promise<ApiError> {
+  try {
+    await p;
+  } catch (e) {
+    if (e instanceof ApiError) return e;
+    throw e;
+  }
+  throw new Error("expected the ingest to be refused");
+}
 
 describe("event ingestion", () => {
   let tok: string;
@@ -186,14 +212,24 @@ describe("event ingestion", () => {
     expect((await lastEvent()).occurred_at).toBe(recent);
   });
 
-  it("groups storms: counts everything, stores at most 20 per fingerprint-hour", async () => {
-    for (let i = 0; i < 3; i++) {
-      const r = await ingest(tok, Array.from({ length: 50 }, (_, j) => ({ ...ok, message: `timeout after ${i * 50 + j} ms` })));
-      expect(r.status).toBe(202);
+  it("storm: 310 events in one minute -> 429 past the limit, at most 20 stored, exact counters for the accepted", async () => {
+    const project = await projectRow();
+    const statuses: number[] = [];
+    for (let i = 0; i < 31; i++) {
+      const body = Array.from({ length: 10 }, (_, j) => ({ ...ok, message: `timeout after ${i * 10 + j} ms` }));
+      try {
+        await ingestEvents(env.DB, project, "t", body, T);
+        statuses.push(202);
+      } catch (e) {
+        expect((e as ApiError).headers).toEqual({ "retry-after": "30" });
+        statuses.push((e as ApiError).status);
+      }
     }
+    const accepted = RATE_LIMIT_PER_MINUTE / 10;
+    expect(statuses).toEqual([...Array(accepted).fill(202), ...Array(31 - accepted).fill(429)]);
     expect(await count("events")).toBe(20);
     const c = await env.DB.prepare("SELECT SUM(count) n, COUNT(*) rows FROM event_counters").first<{ n: number; rows: number }>();
-    expect(c!.n).toBe(150);
+    expect(c!.n).toBe(RATE_LIMIT_PER_MINUTE);
     expect(c!.rows).toBe(1);
   });
 
@@ -212,7 +248,7 @@ describe("event ingestion", () => {
     const project = await env.DB.prepare("SELECT id FROM projects").first<{ id: string }>();
     // Burn the whole budget for the current minute (retry once if the clock rolls over between steps).
     for (let attempt = 0; attempt < 2; attempt++) {
-      await consumeRateLimit(env.DB, project!.id, RATE_LIMIT_EVENTS_PER_MINUTE, new Date());
+      await consumeRateLimit(env.DB, project!.id, RATE_LIMIT_PER_MINUTE, new Date());
       const r = await ingest(tok, ok);
       if (r.status !== 429) continue;
       const retry = Number(r.headers.get("retry-after"));
@@ -220,27 +256,57 @@ describe("event ingestion", () => {
       const e = await err(r);
       expect(e.code).toBe("rate_limited");
       expect(e.retry_after_seconds).toBe(retry);
-      expect(e.message).toContain(String(RATE_LIMIT_EVENTS_PER_MINUTE));
+      expect(e.message).toContain(String(RATE_LIMIT_PER_MINUTE));
       expect(await count("events")).toBe(0);
       return;
     }
     throw new Error("never saw a 429");
   });
 
-  it("consumeRateLimit: 300 ok, 301 not, new minute resets, old rows pruned", async () => {
-    const t = new Date("2026-10-20T16:09:30.000Z");
-    expect(await consumeRateLimit(env.DB, "p1", 300, t)).toEqual({ ok: true, retryAfterSeconds: 30 });
-    const over = await consumeRateLimit(env.DB, "p1", 1, t);
-    expect(over.ok).toBe(false);
-    expect(over.retryAfterSeconds).toBeGreaterThan(0);
-    expect((await consumeRateLimit(env.DB, "p2", 1, t)).ok).toBe(true);
-    const next = new Date("2026-10-20T16:10:00.000Z");
-    expect((await consumeRateLimit(env.DB, "p1", 300, next)).ok).toBe(true);
-    const later = new Date("2026-10-20T16:25:00.000Z");
-    expect((await consumeRateLimit(env.DB, "p1", 5, later)).ok).toBe(true);
-    const rows = await env.DB.prepare("SELECT minute FROM rate_limits WHERE project_id = 'p1' ORDER BY minute").all<{ minute: string }>();
-    expect(rows.results.map((r) => r.minute)).toEqual(["2026-10-20T16:25"]);
+  it("over the daily budget: 429 daily_budget_exceeded with Retry-After to 00:00 UTC, and one critical alert event", async () => {
+    const project = await projectRow();
+    await setDay(project.id, DAILY_EVENT_BUDGET);
+    for (let i = 0; i < 3; i++) {
+      const e = await refusal(ingestEvents(env.DB, project, "t", ok, T));
+      expect(e.status).toBe(429);
+      expect(e.code).toBe("daily_budget_exceeded");
+      expect(e.headers).toEqual({ "retry-after": String(SECONDS_TO_MIDNIGHT) });
+      expect(e.extra).toMatchObject({ retry_after_seconds: SECONDS_TO_MIDNIGHT, hint: expect.any(String) });
+      expect(e.message).toContain(String(DAILY_EVENT_BUDGET));
+      expect(e.message).toContain("00:00 UTC");
+    }
+    const rows = await env.DB.prepare("SELECT service, component, type, severity, message FROM events").all();
+    expect(rows.results).toEqual([
+      {
+        service: "vigia",
+        component: "ingest-budget",
+        type: "log",
+        severity: "critical",
+        message: `Daily ingest budget of ${DAILY_EVENT_BUDGET} events exceeded; events are rejected until 00:00 UTC`,
+      },
+    ]);
   });
+
+  it("a 429 writes nothing to D1, for the minute limit and the daily budget", async () => {
+    const project = await projectRow();
+    const m = meteredDb();
+    await ingestEvents(m.db, project, "t", ok, T); // accepted: proves the meter sees D1's writes
+    expect(m.rowsWritten()).toBeGreaterThan(0);
+    await consumeRateLimit(env.DB, project.id, RATE_LIMIT_PER_MINUTE - 1, T);
+    let written = m.rowsWritten();
+    for (let i = 0; i < 2; i++) expect((await refusal(ingestEvents(m.db, project, "t", ok, T))).code).toBe("rate_limited");
+    expect(m.rowsWritten()).toBe(written);
+
+    // Later the same day, over budget, after the day's alert already went out (another isolate sent it).
+    await setDay(project.id, DAILY_EVENT_BUDGET);
+    await env.DB.prepare("INSERT INTO rate_limits (project_id, minute, count) VALUES (?, 'day:2026-10-20:over', 1)").bind(project.id).run();
+    const later = new Date("2026-10-20T17:00:00.000Z");
+    written = m.rowsWritten();
+    for (let i = 0; i < 2; i++) expect((await refusal(ingestEvents(m.db, project, "t", ok, later))).code).toBe("daily_budget_exceeded");
+    expect(m.rowsWritten()).toBe(written);
+    expect(await count("events")).toBe(1); // only the accepted one; no alert (it already went out)
+  });
+
 
   it("does not leak a partial email cut by the message limit", async () => {
     await ingest(tok, { ...ok, message: "a".repeat(1004) + " juan.perez@example.com done" });
@@ -283,5 +349,57 @@ describe("event ingestion", () => {
   it("separates environments into different fingerprints", async () => {
     await ingest(tok, [{ ...ok, environment: "production" }, { ...ok, environment: "staging" }]);
     expect(await count("event_counters")).toBe(2);
+  });
+});
+
+describe("rate limit and daily budget", () => {
+  beforeEach(resetDb);
+
+  it("allows 60 events a minute, resets each minute, and folds closed minutes into one day row", async () => {
+    expect(await consumeRateLimit(env.DB, "rl-a", RATE_LIMIT_PER_MINUTE, T)).toEqual({ ok: true });
+    expect(await consumeRateLimit(env.DB, "rl-a", 1, T)).toEqual({ ok: false, limit: "minute", retryAfterSeconds: 30, firstOverBudget: false });
+    expect((await consumeRateLimit(env.DB, "rl-b", 1, T)).ok).toBe(true);
+    expect((await consumeRateLimit(env.DB, "rl-a", RATE_LIMIT_PER_MINUTE, new Date("2026-10-20T16:10:00.000Z"))).ok).toBe(true);
+    expect((await consumeRateLimit(env.DB, "rl-a", 5, new Date("2026-10-20T16:25:00.000Z"))).ok).toBe(true);
+    expect(await limitRows("rl-a")).toEqual([
+      { minute: "2026-10-20T16:25", count: 5 },
+      { minute: "day:2026-10-20", count: 2 * RATE_LIMIT_PER_MINUTE },
+    ]);
+    // A new UTC day starts from zero and drops the previous day's rows.
+    expect((await consumeRateLimit(env.DB, "rl-a", 1, new Date("2026-10-21T00:00:30.000Z"))).ok).toBe(true);
+    expect(await limitRows("rl-a")).toEqual([{ minute: "2026-10-21T00:00", count: 1 }]);
+  });
+
+  it("counts the current minute toward the daily budget, allows exactly the budget, then refuses until 00:00 UTC", async () => {
+    await setDay("rl-c", DAILY_EVENT_BUDGET - 20);
+    expect((await consumeRateLimit(env.DB, "rl-c", 10, T)).ok).toBe(true);
+    expect((await consumeRateLimit(env.DB, "rl-c", 10, T)).ok).toBe(true);
+    const over = await consumeRateLimit(env.DB, "rl-c", 1, T);
+    expect(over).toEqual({ ok: false, limit: "day", retryAfterSeconds: SECONDS_TO_MIDNIGHT, firstOverBudget: true });
+    expect(await consumeRateLimit(env.DB, "rl-c", 1, T)).toMatchObject({ ok: false, limit: "day", firstOverBudget: false });
+    expect((await consumeRateLimit(env.DB, "rl-c", 1, new Date("2026-10-21T00:00:01.000Z"))).ok).toBe(true);
+  });
+
+  it("keeps refusing for the rest of the day once the budget ran out, even when the batch that ran out was large", async () => {
+    await setDay("rl-d", DAILY_EVENT_BUDGET - 10);
+    expect(await consumeRateLimit(env.DB, "rl-d", 50, T)).toMatchObject({ ok: false, limit: "day", firstOverBudget: true });
+    // Another isolate (no memory of the refusal) sees the day marker in D1.
+    await env.DB.prepare("INSERT INTO rate_limits (project_id, minute, count) VALUES ('rl-e', 'day:2026-10-20:over', 1)").run();
+    expect(await consumeRateLimit(env.DB, "rl-e", 1, T)).toEqual({
+      ok: false,
+      limit: "day",
+      retryAfterSeconds: SECONDS_TO_MIDNIGHT,
+      firstOverBudget: false,
+    });
+  });
+
+  it("answers a repeated refusal from memory, without touching D1", async () => {
+    await consumeRateLimit(env.DB, "rl-f", RATE_LIMIT_PER_MINUTE, T);
+    const m = meteredDb();
+    expect((await consumeRateLimit(m.db, "rl-f", 1, T)).ok).toBe(false);
+    const statements = m.statements();
+    expect(statements).toBeGreaterThan(0);
+    expect(await consumeRateLimit(m.db, "rl-f", 1, new Date("2026-10-20T16:09:59.000Z"))).toMatchObject({ ok: false, limit: "minute", retryAfterSeconds: 1 });
+    expect(m.statements()).toBe(statements);
   });
 });

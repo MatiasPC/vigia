@@ -27,3 +27,40 @@ const TABLES_CHILDREN_FIRST = ["rate_limits", "event_counters", "events", "compo
 export async function resetDb(): Promise<void> {
   await env.DB.batch(TABLES_CHILDREN_FIRST.map((t) => env.DB.prepare(`DELETE FROM ${t}`)));
 }
+
+/**
+ * Wraps a D1Database and meters what runs through it: statements executed and the sum of D1's
+ * `meta.rows_written` (the quota the free tier counts). `first()` is metered by running `all()`.
+ */
+export function meteredDb(db: D1Database = env.DB): { db: D1Database; rowsWritten: () => number; statements: () => number } {
+  let written = 0;
+  let statements = 0;
+  const inner = new WeakMap<object, D1PreparedStatement>();
+  const add = <R extends { meta: { rows_written?: number } }>(r: R): R => {
+    statements++;
+    written += r.meta.rows_written ?? 0;
+    return r;
+  };
+  const wrap = (s: D1PreparedStatement): D1PreparedStatement => {
+    const w = {
+      bind: (...values: unknown[]) => wrap(s.bind(...values)),
+      run: async () => add(await s.run()),
+      all: async () => add(await s.all()),
+      first: async (column?: string) => {
+        const row = add(await s.all<Record<string, unknown>>()).results[0] ?? null;
+        return column === undefined ? row : (row?.[column] ?? null);
+      },
+      raw: () => {
+        throw new Error("meteredDb: raw() is not metered");
+      },
+    };
+    inner.set(w, s);
+    return w as unknown as D1PreparedStatement;
+  };
+  const wrapped = {
+    prepare: (query: string) => wrap(db.prepare(query)),
+    batch: async (stmts: D1PreparedStatement[]) => (await db.batch(stmts.map((x) => inner.get(x) ?? x))).map(add),
+    exec: (query: string) => db.exec(query),
+  };
+  return { db: wrapped as unknown as D1Database, rowsWritten: () => written, statements: () => statements };
+}

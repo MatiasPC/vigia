@@ -1,11 +1,12 @@
 import {
   CLOCK_FUTURE_TOLERANCE_MS,
   CLOCK_PAST_WINDOW_MS,
+  DAILY_EVENT_BUDGET,
   MAX_BATCH_EVENTS,
   MAX_MESSAGE_CHARS,
   MAX_STACK_CHARS,
   MAX_STORED_PER_FINGERPRINT_HOUR,
-  RATE_LIMIT_EVENTS_PER_MINUTE,
+  RATE_LIMIT_PER_MINUTE,
 } from "../config";
 import type { ProjectRow } from "../env";
 import { ApiError, fromZod } from "../http/errors";
@@ -16,7 +17,7 @@ import { hourBucket } from "../lib/time";
 import { newId, shortRef } from "../lib/tokens";
 import { EventIn, type EventInput } from "../schemas";
 import { ensureComponentStmts } from "./components";
-import { consumeRateLimit } from "./ratelimit";
+import { consumeRateLimit, type RateLimitDecision } from "./ratelimit";
 
 export interface IngestResult {
   accepted: number;
@@ -98,6 +99,40 @@ async function prepare(project: ProjectRow, e: EventInput, now: Date): Promise<P
   };
 }
 
+const BUDGET_ALERT_MESSAGE = `Daily ingest budget of ${DAILY_EVENT_BUDGET} events exceeded; events are rejected until 00:00 UTC`;
+
+function refusalError(limit: Extract<RateLimitDecision, { ok: false }>): ApiError {
+  const retry = limit.retryAfterSeconds;
+  const extra = { retry_after_seconds: retry };
+  const headers = { "retry-after": String(retry) };
+  if (limit.limit === "day") {
+    return new ApiError(
+      429,
+      "daily_budget_exceeded",
+      `This project has used its daily budget of ${DAILY_EVENT_BUDGET} events; events are rejected until 00:00 UTC. Retry in ${retry}s.`,
+      { ...extra, hint: "Report only unexpected errors (see the expected-vs-unexpected rule in /integrate.md); the budget resets at 00:00 UTC." },
+      headers,
+    );
+  }
+  return new ApiError(
+    429,
+    "rate_limited",
+    `Too many events: this project is limited to ${RATE_LIMIT_PER_MINUTE} per minute. Retry in ${retry}s.`,
+    { ...extra, hint: "Wait Retry-After seconds before sending again; the limit counts events, not requests." },
+    headers,
+  );
+}
+
+/** The project's one critical event of the day saying its budget ran out, so the refusals do not go unnoticed. */
+async function storeBudgetAlert(db: D1Database, project: ProjectRow, now: Date): Promise<void> {
+  const alert = EventIn.parse({ service: "vigia", component: "ingest-budget", type: "log", severity: "critical", message: BUDGET_ALERT_MESSAGE });
+  try {
+    await storeEvents(db, project, [alert], now);
+  } catch (err) {
+    console.error("budget_alert_failed", err); // the 429 still goes out
+  }
+}
+
 export async function ingestEvents(
   db: D1Database,
   project: ProjectRow,
@@ -106,18 +141,16 @@ export async function ingestEvents(
   now: Date = new Date(),
 ): Promise<IngestResult> {
   const { events } = validate(project, body);
-
   const limit = await consumeRateLimit(db, project.id, events.length, now);
   if (!limit.ok) {
-    throw new ApiError(
-      429,
-      "rate_limited",
-      `Too many events: this project is limited to ${RATE_LIMIT_EVENTS_PER_MINUTE} per minute. Retry in ${limit.retryAfterSeconds}s.`,
-      { retry_after_seconds: limit.retryAfterSeconds, hint: "Batch events and back off on 429." },
-      { "retry-after": String(limit.retryAfterSeconds) },
-    );
+    if (limit.firstOverBudget) await storeBudgetAlert(db, project, now);
+    throw refusalError(limit);
   }
+  return storeEvents(db, project, events, now);
+}
 
+/** Stores already-validated events (counters, sampled rows, catalog) in one atomic batch. Not rate limited. */
+async function storeEvents(db: D1Database, project: ProjectRow, events: EventInput[], now: Date): Promise<IngestResult> {
   const nowIso = now.toISOString();
   const prepared = await Promise.all(events.map((e) => prepare(project, e, now)));
 
