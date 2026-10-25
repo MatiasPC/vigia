@@ -1,5 +1,5 @@
 import type { ProjectRow } from "../env";
-import { ApiError } from "../http/errors";
+import { ApiError, clip } from "../http/errors";
 import { normalizeEventName } from "../lib/names";
 import { parseWindow } from "../lib/time";
 import type { EventsQueryInput } from "../schemas";
@@ -125,7 +125,7 @@ export async function getEvent(db: D1Database, id: string): Promise<EventFull> {
     .bind(id)
     .first<EventRow>();
   if (!row) {
-    throw new ApiError(404, "event_not_found", `No event with id '${id}'.`, {
+    throw new ApiError(404, "event_not_found", `No event with id '${clip(id)}'.`, {
       hint: "Ids come from GET /api/v1/events or from the sample_event_id of GET /api/v1/events/groups",
     });
   }

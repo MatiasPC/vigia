@@ -20,3 +20,16 @@ export const RATE_LIMIT_PER_MINUTE = 60; // accepted events per minute per proje
 export const DAILY_EVENT_BUDGET = 2000; // accepted events per project per UTC day
 export const CLOCK_FUTURE_TOLERANCE_MS = 5 * 60_000;
 export const CLOCK_PAST_WINDOW_MS = 7 * 86_400_000;
+
+// Input and CPU bounds per request (security audit A-L2, A-L3, A-L9, A-I1).
+// The redactor reads at most this many chars of stored event text per request (message, environment, release,
+// metadata, stack); past it, stacks are cut first, then metadata. See services/redaction-budget.ts.
+export const MAX_REDACT_CHARS_PER_REQUEST = 131072;
+// cutAndRedact(text, max) reads max + this many chars, so an email straddling the cut is masked whole
+// (snippets/reporter.ts MAX_EMAIL_CHARS).
+export const REDACT_LOOKAHEAD_CHARS = 320;
+// Failed authentications per client IP and minute, per isolate, before auth answers 429 without touching D1.
+export const FAILED_AUTH_LIMIT_PER_MINUTE = 20;
+export const FAILED_AUTH_TRACKED_ADDRESSES = 10_000;
+// Caller-supplied values echoed in error messages are clipped to this many chars.
+export const MAX_REFLECTED_CHARS = 100;

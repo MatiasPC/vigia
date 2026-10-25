@@ -1,6 +1,7 @@
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { z } from "zod";
+import { MAX_REFLECTED_CHARS } from "../config";
 import type { AppEnv } from "../env";
 
 export interface ApiErrorExtra {
@@ -8,6 +9,13 @@ export interface ApiErrorExtra {
   hint?: string;
   issues?: { field: string; message: string }[];
   [k: string]: unknown;
+}
+
+/** A caller-supplied value as echoed in an error message: at most MAX_REFLECTED_CHARS chars, marked when cut. */
+export function clip(value: string): string {
+  if (value.length <= MAX_REFLECTED_CHARS) return value;
+  const cut = value.slice(0, MAX_REFLECTED_CHARS);
+  return `${/[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut}…`;
 }
 
 export class ApiError extends Error {
@@ -83,7 +91,7 @@ export function handleNotFound(c: Context<AppEnv>): Response {
     {
       error: {
         code: "not_found",
-        message: `No route for ${c.req.method} ${new URL(c.req.url).pathname}.`,
+        message: `No route for ${c.req.method} ${clip(new URL(c.req.url).pathname)}.`,
         hint: "See /llms.txt for the API map",
       },
     },

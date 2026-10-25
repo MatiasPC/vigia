@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import type { ProjectRow } from "../env";
-import { ApiError } from "../http/errors";
+import { ApiError, clip } from "../http/errors";
 import { generateIngestToken, newId, sha256Hex } from "../lib/tokens";
 import type { ProjectCreate, ProjectPatch } from "../schemas";
 import { listComponents, type ComponentView } from "./components";
@@ -31,7 +31,7 @@ function view(row: ProjectRow): ProjectView {
 export async function requireProjectRow(db: D1Database, slug: string): Promise<ProjectRow> {
   const row = await db.prepare("SELECT * FROM projects WHERE slug = ?").bind(slug).first<ProjectRow>();
   if (!row) {
-    throw new ApiError(404, "project_not_found", `No project with slug '${slug}'.`, { hint: "GET /api/v1/projects lists existing slugs" });
+    throw new ApiError(404, "project_not_found", `No project with slug '${clip(slug)}'.`, { hint: "GET /api/v1/projects lists existing slugs" });
   }
   return row;
 }
@@ -44,7 +44,7 @@ function insertToken(db: D1Database, projectId: string, id: string, label: strin
 
 export async function createProject(db: D1Database, input: z.infer<typeof ProjectCreate>) {
   const conflict = () =>
-    new ApiError(409, "project_exists", `A project with slug '${input.slug}' already exists.`, {
+    new ApiError(409, "project_exists", `A project with slug '${clip(input.slug)}' already exists.`, {
       field: "slug",
       hint: "POST /api/v1/projects/<slug>/tokens issues a new ingest token",
     });
@@ -124,16 +124,18 @@ export async function revokeToken(db: D1Database, slug: string, tokenId: string)
     .bind(new Date().toISOString(), tokenId, row.id)
     .run();
   if (res.meta.changes === 0) {
-    throw new ApiError(404, "token_not_found", `No token '${tokenId}' in project '${slug}'.`, {
-      hint: `GET /api/v1/projects/${slug} lists its token ids`,
+    throw new ApiError(404, "token_not_found", `No token '${clip(tokenId)}' in project '${clip(slug)}'.`, {
+      hint: `GET /api/v1/projects/${clip(slug)} lists its token ids`,
     });
   }
 }
 
-export async function findProjectByIngestToken(
-  db: D1Database,
-  token: string,
-): Promise<{ project: ProjectRow; tokenId: string } | null> {
+export interface ProjectWithToken {
+  project: ProjectRow;
+  tokenId: string;
+}
+
+export async function findProjectByIngestToken(db: D1Database, token: string): Promise<ProjectWithToken | null> {
   const row = await db
     .prepare(
       `SELECT p.*, t.id AS token_id, t.last_used_at AS token_last_used

@@ -1,8 +1,9 @@
 import type { Context, MiddlewareHandler } from "hono";
 import type { AgentScope, AppEnv, Bindings } from "../env";
 import { safeEqual } from "../lib/tokens";
-import { findProjectByIngestToken } from "../services/projects";
+import { findProjectByIngestToken, type ProjectWithToken } from "../services/projects";
 import { ApiError } from "./errors";
+import { authRetryAfter, noteAuthFailure } from "./throttle";
 
 const MIN_AGENT_TOKEN_LENGTH = 24;
 export const INGEST_PREFIX = "vgi_";
@@ -44,6 +45,30 @@ function invalidAgentToken(env: Bindings): ApiError {
   });
 }
 
+/**
+ * Runs an authentication step behind the failed-auth throttle: an address over its limit is refused before
+ * the token is looked at (no D1), and a failed step (401, or a token of the wrong kind) counts against it.
+ */
+async function throttled<T>(c: Context<AppEnv>, authenticate: () => Promise<T>): Promise<T> {
+  const ip = c.req.header("cf-connecting-ip");
+  const wait = authRetryAfter(ip);
+  if (wait > 0) {
+    throw new ApiError(
+      429,
+      "too_many_failed_auths",
+      `Too many failed authentications from this address; retry in ${wait}s.`,
+      { retry_after_seconds: wait, hint: "Check the token before retrying: each failed attempt counts against this address." },
+      { "retry-after": String(wait) },
+    );
+  }
+  try {
+    return await authenticate();
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 401 || err.code === "wrong_token_type")) noteAuthFailure(ip);
+    throw err;
+  }
+}
+
 async function authenticateAgent(c: Context<AppEnv>): Promise<AgentScope> {
   const token = bearer(c.req.header("authorization"));
   if (token.startsWith(INGEST_PREFIX)) {
@@ -60,7 +85,7 @@ async function authenticateAgent(c: Context<AppEnv>): Promise<AgentScope> {
 
 /** REST agent routes: AGENT_TOKEN for everything; the read-only AGENT_READ_TOKEN for GET/HEAD only. */
 export const requireAgent: MiddlewareHandler<AppEnv> = async (c, next) => {
-  const scope = await authenticateAgent(c);
+  const scope = await throttled(c, () => authenticateAgent(c));
   if (scope === "read" && !READ_METHODS.has(c.req.method)) {
     throw new ApiError(403, "read_only_token", "The read-only agent token (vgr_...) cannot change anything; this request needs AGENT_TOKEN.", {
       hint: "Reads (GET) work with this token; ask the human to run writes with the AGENT_TOKEN.",
@@ -72,11 +97,11 @@ export const requireAgent: MiddlewareHandler<AppEnv> = async (c, next) => {
 
 /** /mcp: both agent tokens; a session opened with the read token only gets the read tools (see mcp/server.ts). */
 export const requireMcpAgent: MiddlewareHandler<AppEnv> = async (c, next) => {
-  c.set("agentScope", await authenticateAgent(c));
+  c.set("agentScope", await throttled(c, () => authenticateAgent(c)));
   await next();
 };
 
-export const requireIngest: MiddlewareHandler<AppEnv> = async (c, next) => {
+async function authenticateIngest(c: Context<AppEnv>): Promise<ProjectWithToken> {
   const token = bearer(c.req.header("authorization"));
   if (!token.startsWith(INGEST_PREFIX)) {
     throw new ApiError(403, "wrong_token_type", "This endpoint needs a project ingest token (vgi_...), not an agent token.", {
@@ -89,6 +114,11 @@ export const requireIngest: MiddlewareHandler<AppEnv> = async (c, next) => {
       hint: "POST /api/v1/projects/<slug>/tokens issues a new ingest token",
     });
   }
+  return found;
+}
+
+export const requireIngest: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const found = await throttled(c, () => authenticateIngest(c));
   c.set("project", found.project);
   c.set("tokenId", found.tokenId);
   await next();

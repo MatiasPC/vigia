@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { MAX_BODY_BYTES } from "./config";
 import type { AppEnv } from "./env";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { requireMcpAgent } from "./http/auth";
@@ -21,7 +22,10 @@ app.route("/api/v1/events", eventRoutes);
 app.all("/mcp", refuseBrowserOrigin, requireMcpAgent, (c) => {
   const base = baseUrl(c);
   const scope = c.get("agentScope");
-  return createMcpHandler(() => buildMcpServer(c.env, base, scope), { responseMode: "auto" }).fetch(c.req.raw);
+  // The SDK reads the body itself, streamed and cancelled past this bound (413), like readBodyText.
+  return createMcpHandler(() => buildMcpServer(c.env, base, scope), { responseMode: "auto", maxRequestBodySize: MAX_BODY_BYTES }).fetch(
+    c.req.raw,
+  );
 });
 app.onError(handleError);
 app.notFound(handleNotFound);

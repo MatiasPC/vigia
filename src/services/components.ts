@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import { ApiError } from "../http/errors";
+import { ApiError, clip } from "../http/errors";
 import { newId } from "../lib/tokens";
 import type { ComponentInput } from "../schemas";
 import { requireProjectRow } from "./projects";
@@ -66,8 +66,8 @@ export async function deleteComponent(db: D1Database, slug: string, service: str
     .bind(project.id, service, component)
     .run();
   if (res.meta.changes === 0) {
-    throw new ApiError(404, "component_not_found", `No component '${service}/${component}' in project '${slug}'.`, {
-      hint: `GET /api/v1/projects/${slug}/components lists the catalog`,
+    throw new ApiError(404, "component_not_found", `No component '${clip(`${service}/${component}`)}' in project '${clip(slug)}'.`, {
+      hint: `GET /api/v1/projects/${clip(slug)}/components lists the catalog`,
     });
   }
 }

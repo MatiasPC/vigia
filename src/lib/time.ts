@@ -1,11 +1,11 @@
-import { ApiError } from "../http/errors";
+import { ApiError, clip } from "../http/errors";
 
 const HINT = 'Use a relative window like "30m", "24h", "7d" or an ISO timestamp such as "2026-10-20T00:00:00Z".';
 const UNIT_MS: Record<string, number> = { m: 60_000, h: 3_600_000, d: 86_400_000 };
 const MAX_WINDOW_MS = 90 * UNIT_MS.d!;
 
 function invalid(field: "since" | "until", value: string): ApiError {
-  return new ApiError(422, "invalid_field", `Invalid ${field} "${value}". ${HINT}`, { field });
+  return new ApiError(422, "invalid_field", `Invalid ${field} "${clip(value)}". ${HINT}`, { field });
 }
 
 function parseInstant(field: "since" | "until", value: string, now: Date): Date {

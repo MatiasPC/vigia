@@ -12,7 +12,7 @@ import {
   RATE_LIMIT_PER_MINUTE,
 } from "../config";
 import type { ProjectRow } from "../env";
-import { ApiError, fromZod } from "../http/errors";
+import { ApiError, clip, fromZod } from "../http/errors";
 import { fingerprint } from "../lib/fingerprint";
 import { cleanMetadata, cutAndRedact } from "../lib/redact";
 import { severityRank, type Severity } from "../lib/severity";
@@ -21,6 +21,7 @@ import { newId, shortRef } from "../lib/tokens";
 import { EventIn, type EventInput } from "../schemas";
 import { ensureComponentStmts } from "./components";
 import { consumeRateLimit, type RateLimitDecision } from "./ratelimit";
+import { fitRedactionBudget } from "./redaction-budget";
 
 export interface IngestResult {
   accepted: number;
@@ -61,7 +62,7 @@ function validate(project: ProjectRow, body: unknown): { events: EventInput[]; i
     const parsed = EventIn.safeParse(item);
     if (!parsed.success) throw fromZod(parsed.error, isBatch ? `[${i}]` : "");
     if (parsed.data.project !== undefined && parsed.data.project !== project.slug) {
-      throw new ApiError(403, "project_mismatch", `This ingest token belongs to project '${project.slug}', not '${parsed.data.project}'.`, {
+      throw new ApiError(403, "project_mismatch", `This ingest token belongs to project '${project.slug}', not '${clip(parsed.data.project)}'.`, {
         field: isBatch ? `[${i}].project` : "project",
         hint: "Omit 'project' or send the slug the token was issued for.",
       });
@@ -88,10 +89,22 @@ function pickRef(supplied: string | undefined): string {
   return ref !== undefined && REF_RE.test(ref) ? ref : shortRef();
 }
 
+/** The stored free text of one event, cut and redacted. The only place ingest hands event text to the redactor. */
+export function redactEvent(e: EventInput): Pick<Prepared, "message" | "stack" | "environment" | "release" | "metadata"> {
+  return {
+    message: cutAndRedact(e.message, MAX_MESSAGE_CHARS),
+    stack: e.stack === undefined ? null : cutAndRedact(e.stack, MAX_STACK_CHARS),
+    environment: e.environment === undefined ? null : cutAndRedact(e.environment, MAX_ENVIRONMENT_CHARS),
+    // A release is an identifier (usually a commit sha, which often holds 7+ digits in a row): emails are
+    // masked, digits are kept, like identifier-like metadata keys.
+    release: e.release === undefined ? null : cutAndRedact(e.release, MAX_RELEASE_CHARS, true),
+    metadata: JSON.stringify(cleanMetadata(e.metadata)),
+  };
+}
+
 async function prepare(project: ProjectRow, e: EventInput, now: Date): Promise<Prepared> {
-  const message = cutAndRedact(e.message, MAX_MESSAGE_CHARS);
+  const text = redactEvent(e);
   const occurredAt = clampOccurredAt(e.occurred_at, now);
-  const environment = e.environment === undefined ? null : cutAndRedact(e.environment, MAX_ENVIRONMENT_CHARS);
   return {
     id: newId("evt"),
     ref: pickRef(e.ref),
@@ -99,15 +112,16 @@ async function prepare(project: ProjectRow, e: EventInput, now: Date): Promise<P
     component: e.component,
     type: e.type,
     severity: e.severity ?? (e.type === "error" ? "error" : "info"),
-    message,
-    stack: e.stack === undefined ? null : cutAndRedact(e.stack, MAX_STACK_CHARS),
-    environment,
-    // A release is an identifier (usually a commit sha, which often holds 7+ digits in a row): emails are
-    // masked, digits are kept, like identifier-like metadata keys.
-    release: e.release === undefined ? null : cutAndRedact(e.release, MAX_RELEASE_CHARS, true),
-    metadata: JSON.stringify(cleanMetadata(e.metadata)),
+    ...text,
     occurredAt,
-    fingerprint: await fingerprint({ projectId: project.id, environment, service: e.service, component: e.component, type: e.type, message }),
+    fingerprint: await fingerprint({
+      projectId: project.id,
+      environment: text.environment,
+      service: e.service,
+      component: e.component,
+      type: e.type,
+      message: text.message,
+    }),
     hour: hourBucket(occurredAt),
   };
 }
@@ -165,7 +179,7 @@ export async function ingestEvents(
 /** Stores already-validated events (counters, sampled rows, catalog) in one atomic batch. Not rate limited. */
 async function storeEvents(db: D1Database, project: ProjectRow, events: EventInput[], now: Date): Promise<IngestResult> {
   const nowIso = now.toISOString();
-  const prepared = await Promise.all(events.map((e) => prepare(project, e, now)));
+  const prepared = await Promise.all(fitRedactionBudget(events).map((e) => prepare(project, e, now)));
 
   const groups = new Map<string, Prepared[]>();
   for (const p of prepared) {
