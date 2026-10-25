@@ -2,15 +2,19 @@ import { env } from "cloudflare:workers";
 import { createExecutionContext, createScheduledController, waitOnExecutionContext } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  BROWSER_DAILY_BUDGET,
   COUNTER_RETENTION_DAYS,
+  DAILY_EVENT_BUDGET,
   EVENT_RETENTION_DAYS,
   MAX_STORED_PER_FINGERPRINT_HOUR,
   PURGE_CHUNK_ROWS,
   PURGE_MAX_CHUNKS_PER_RUN,
+  PURGE_MAX_ROWS_WRITTEN_PER_RUN,
   RATE_LIMIT_RETENTION_DAYS,
   STORED_BYTES_PER_PROJECT_PER_DAY,
 } from "../src/config";
 import type { ProjectRow } from "../src/env";
+import type { ApiError } from "../src/http/errors";
 import worker from "../src/index";
 import { ingestEvents } from "../src/services/ingest";
 import { PURGE_STEPS, purgeChunkSql, purgeExpired } from "../src/services/retention";
@@ -61,8 +65,8 @@ describe("daily purge", () => {
       ...["2026-10-22T10:00", "day:2026-10-22", "day:2026-10-22:over", "day:2026-10-22:browser-over"].map((m) => insertLimit(p, m)),
       ...["2026-10-23T05:00", "day:2026-10-24", "day:2026-10-24:over", "2026-10-25T03:16", "day:2026-10-25"].map((m) => insertLimit(p, m)),
     ]);
-    const result = await purgeExpired(env.DB, NOW);
-    expect(result).toEqual([
+    const run = await purgeExpired(env.DB, NOW);
+    expect(run.steps).toEqual([
       { table: "events", deleted: 2, done: true },
       { table: "event_counters", deleted: 1, done: true },
       { table: "rate_limits", deleted: 4, done: true },
@@ -90,16 +94,17 @@ describe("daily purge", () => {
     await env.DB.batch(Array.from({ length: 5 }, (_, i) => insertEvent(project.id, `evt_${i}`, ago(20 + i))));
     const limits = { chunkRows: 2, maxChunks: 3 }; // one chunk per step and run
     const m = meteredDb();
-    expect((await purgeExpired(m.db, NOW, PURGE_STEPS, limits))[0]).toEqual({ table: "events", deleted: 2, done: false });
+    expect((await purgeExpired(m.db, NOW, PURGE_STEPS, limits)).steps[0]).toEqual({ table: "events", deleted: 2, done: false });
     expect(m.statements()).toBe(3);
-    expect((await purgeExpired(env.DB, NOW, PURGE_STEPS, limits))[0]).toEqual({ table: "events", deleted: 2, done: false });
-    expect((await purgeExpired(env.DB, NOW, PURGE_STEPS, limits))[0]).toEqual({ table: "events", deleted: 1, done: true });
+    expect((await purgeExpired(env.DB, NOW, PURGE_STEPS, limits)).steps[0]).toEqual({ table: "events", deleted: 2, done: false });
+    expect((await purgeExpired(env.DB, NOW, PURGE_STEPS, limits)).steps[0]).toEqual({ table: "events", deleted: 1, done: true });
     expect(await column("SELECT COUNT(*) FROM events")).toEqual([0]);
   });
 
-  it("a default run stays inside the Workers Free limits: at most 30 D1 queries of at most 1000 rows each", async () => {
+  it("a default run stays inside the Workers Free limits: at most 30 D1 queries of at most 1000 rows, 20000 rows written", async () => {
     expect(PURGE_CHUNK_ROWS).toBe(1000);
     expect(PURGE_MAX_CHUNKS_PER_RUN).toBe(30);
+    expect(PURGE_MAX_ROWS_WRITTEN_PER_RUN).toBe(20000);
     // 2500 expired events: three chunks for events, one (empty) for each other table.
     await env.DB.prepare(
       `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2500)
@@ -109,10 +114,41 @@ describe("daily purge", () => {
       .bind(project.id, ago(30))
       .run();
     const m = meteredDb();
-    const result = await purgeExpired(m.db, NOW);
-    expect(result[0]).toEqual({ table: "events", deleted: 2500, done: true });
+    const run = await purgeExpired(m.db, NOW);
+    expect(run.steps[0]).toEqual({ table: "events", deleted: 2500, done: true });
     expect(m.statements()).toBe(5);
     expect(m.statements()).toBeLessThanOrEqual(PURGE_MAX_CHUNKS_PER_RUN);
+    expect(run.rows_written).toBeGreaterThanOrEqual(2500);
+    expect(run.rows_written).toBeLessThanOrEqual(PURGE_MAX_ROWS_WRITTEN_PER_RUN);
+  });
+
+  it("stops a run once D1's rows_written reach the budget; unfinished steps go on the next day", async () => {
+    // What deleting one events row costs here (D1 counts the row and, in production, each index entry).
+    await env.DB.batch([insertEvent(project.id, "evt_probe", ago(30))]);
+    const perRow = (await env.DB.prepare("DELETE FROM events WHERE id = 'evt_probe'").run()).meta.rows_written;
+    expect(perRow).toBeGreaterThanOrEqual(1);
+    await env.DB.batch([
+      ...Array.from({ length: 30 }, (_, i) => insertEvent(project.id, `evt_${i}`, ago(20, i))),
+      ...[1, 2, 3].map((i) => insertCounter(project.id, `old${i}`, ago(100 + i).slice(0, 13))),
+      insertLimit(project.id, "2026-10-01T10:00"),
+    ]);
+    const limits = { chunkRows: 10, maxRowsWritten: 15 * perRow };
+    const first = await purgeExpired(env.DB, NOW, PURGE_STEPS, limits);
+    expect(first.rows_written).toBe(15 * perRow); // a chunk never asks for more rows than the budget has left
+    expect(first.steps).toEqual([
+      { table: "events", deleted: 15, done: false },
+      { table: "event_counters", deleted: 0, done: false },
+      { table: "rate_limits", deleted: 0, done: false },
+    ]);
+    const second = await purgeExpired(env.DB, NOW, PURGE_STEPS, limits);
+    expect(second.steps[0]).toEqual({ table: "events", deleted: 15, done: false });
+    const third = await purgeExpired(env.DB, NOW, PURGE_STEPS, limits);
+    expect(third.steps).toEqual([
+      { table: "events", deleted: 0, done: true },
+      { table: "event_counters", deleted: 3, done: true },
+      { table: "rate_limits", deleted: 1, done: true },
+    ]);
+    expect(await column("SELECT COUNT(*) FROM events")).toEqual([0]);
   });
 
   it("each chunk finds expired rows through the (project_id, time) indexes, not a table scan", async () => {
@@ -127,13 +163,24 @@ describe("daily purge", () => {
     for (const plan of plans) expect(plan).not.toMatch(/SCAN (events|event_counters|rate_limits|t)\b(?! USING)/);
   });
 
-  it("the daily cron runs the purge", async () => {
-    vi.spyOn(console, "log").mockImplementation(() => {});
+  it("the daily cron runs the purge and logs one line with rows_written and each step's done flag", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
     await env.DB.batch([insertEvent(project.id, "evt_old", ago(15)), insertEvent(project.id, "evt_new", ago(1))]);
     const ctx = createExecutionContext();
     await worker.scheduled!(createScheduledController({ scheduledTime: NOW, cron: "17 3 * * *" }), env, ctx);
     await waitOnExecutionContext(ctx);
     expect(await column("SELECT id FROM events")).toEqual(["evt_new"]);
+    expect(log).toHaveBeenCalledTimes(1);
+    const [tag, line] = log.mock.calls[0]!;
+    expect(tag).toBe("purge");
+    expect(JSON.parse(line as string)).toEqual({
+      rows_written: expect.any(Number),
+      steps: [
+        { table: "events", deleted: 1, done: true },
+        { table: "event_counters", deleted: 0, done: true },
+        { table: "rate_limits", deleted: 0, done: true },
+      ],
+    });
   });
 });
 
@@ -181,6 +228,34 @@ describe("stored-bytes budget per project and UTC day", () => {
     expect(await column("SELECT message FROM events")).toEqual(["last one in"]);
     const nextDay = new Date("2026-10-21T00:00:30.000Z");
     expect((await ingestEvents(env.DB, project, "t", { ...ok, message: "a new day" }, nextDay)).stored).toBe(1);
+  });
+
+  it("the hub's own budget alerts are stored even past the cap", async () => {
+    const browserProject = await mkProject("turnos");
+    const overCap = (id: string, count: number, browser: number) =>
+      env.DB.prepare("INSERT INTO rate_limits (project_id, minute, count, browser, stored_bytes) VALUES (?, 'day:2026-10-20', ?, ?, ?)")
+        .bind(id, count, browser, STORED_BYTES_PER_PROJECT_PER_DAY)
+        .run();
+    await overCap(project.id, DAILY_EVENT_BUDGET, 0);
+    await overCap(browserProject.id, 400, BROWSER_DAILY_BUDGET);
+    const refused = async (p: ProjectRow, body: unknown) => {
+      try {
+        await ingestEvents(env.DB, p, "t", body, T);
+      } catch (e) {
+        return (e as ApiError).code;
+      }
+      throw new Error("expected a refusal");
+    };
+    expect(await refused(project, ok)).toBe("daily_budget_exceeded");
+    expect(await refused(browserProject, { ...ok, metadata: { origin: "client-error" } })).toBe("browser_daily_budget_exceeded");
+    const alerts = await env.DB.prepare("SELECT project_id, service, component, severity FROM events ORDER BY component").all();
+    expect(alerts.results).toEqual([
+      { project_id: browserProject.id, service: "vigia", component: "browser-budget", severity: "critical" },
+      { project_id: project.id, service: "vigia", component: "ingest-budget", severity: "critical" },
+    ]);
+    expect(await storedBytes()).toBeGreaterThan(STORED_BYTES_PER_PROJECT_PER_DAY); // their bytes still count
+    // Ordinary events stay out.
+    expect((await ingestEvents(env.DB, browserProject, "t", { ...ok, message: "server side" }, T)).stored).toBe(0);
   });
 
   it("the test event says when the storage budget kept it out", async () => {

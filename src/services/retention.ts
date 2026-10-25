@@ -3,6 +3,7 @@ import {
   EVENT_RETENTION_DAYS,
   PURGE_CHUNK_ROWS,
   PURGE_MAX_CHUNKS_PER_RUN,
+  PURGE_MAX_ROWS_WRITTEN_PER_RUN,
   RATE_LIMIT_RETENTION_DAYS,
 } from "../config";
 
@@ -38,22 +39,36 @@ export function purgeChunkSql(step: PurgeStep): string {
 export interface PurgeResult {
   table: string;
   deleted: number;
-  /** False when the step used all its chunks, so expired rows may be left for the next run. */
+  /** False when the step ran out of chunks or of the run's write budget, so expired rows may be left for the next run. */
   done: boolean;
+}
+
+export interface PurgeRun {
+  /** D1's meta.rows_written summed over the run's DELETEs (rows and, in production, their index entries). */
+  rows_written: number;
+  steps: PurgeResult[];
 }
 
 /**
  * Deletes expired rows in chunks of `chunkRows`, giving each step an equal share of `maxChunks` DELETE statements
- * (at least one), so a run is bounded whatever the backlog and however many steps there are; rows left over are
- * deleted by the next runs. Statements run one at a time and each commits on its own.
+ * (at least one), and stops the run once D1 reports `maxRowsWritten` rows written, so a run never uses up the daily
+ * row-write quota that ingest needs. A chunk asks for no more rows than the budget has left at the highest cost per
+ * deleted row measured so far in the run (only a table costlier than any purged before it could overshoot, by less
+ * than one chunk). Rows left over are deleted by the next runs. Statements run one at a time; each commits on its own.
  */
 export async function purgeExpired(
   db: D1Database,
   now: Date,
   steps: readonly PurgeStep[] = PURGE_STEPS,
-  { chunkRows = PURGE_CHUNK_ROWS, maxChunks = PURGE_MAX_CHUNKS_PER_RUN }: { chunkRows?: number; maxChunks?: number } = {},
-): Promise<PurgeResult[]> {
+  {
+    chunkRows = PURGE_CHUNK_ROWS,
+    maxChunks = PURGE_MAX_CHUNKS_PER_RUN,
+    maxRowsWritten = PURGE_MAX_ROWS_WRITTEN_PER_RUN,
+  }: { chunkRows?: number; maxChunks?: number; maxRowsWritten?: number } = {},
+): Promise<PurgeRun> {
   const share = Math.max(1, Math.floor(maxChunks / steps.length));
+  let written = 0;
+  let writesPerRow = 1; // measured: rows written per deleted row, the highest seen in this run
   const results: PurgeResult[] = [];
   for (const step of steps) {
     const cutoff = new Date(now.getTime() - step.days * 86_400_000).toISOString();
@@ -61,11 +76,15 @@ export async function purgeExpired(
     let deleted = 0;
     let done = false;
     for (let chunk = 0; chunk < share && !done; chunk++) {
-      const changes = (await db.prepare(sql).bind(cutoff, chunkRows).run()).meta.changes ?? 0;
+      const limit = Math.min(chunkRows, Math.floor((maxRowsWritten - written) / writesPerRow));
+      if (limit < 1) break; // the run's write budget is spent: this step goes on tomorrow
+      const { changes = 0, rows_written = 0 } = (await db.prepare(sql).bind(cutoff, limit).run()).meta;
       deleted += changes;
-      done = changes < chunkRows;
+      written += rows_written;
+      if (changes > 0) writesPerRow = Math.max(writesPerRow, Math.ceil(rows_written / changes));
+      done = changes < limit;
     }
     results.push({ table: step.table, deleted, done });
   }
-  return results;
+  return { rows_written: written, steps: results };
 }

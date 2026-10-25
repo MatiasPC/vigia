@@ -60,7 +60,10 @@ export const RATE_LIMIT_RETENTION_DAYS = 2;
 // Once a project's stored event rows reach this many bytes in a UTC day, further events are counted, not stored.
 export const STORED_BYTES_PER_PROJECT_PER_DAY = 4194304;
 // The purge deletes at most PURGE_CHUNK_ROWS rows per statement and runs at most PURGE_MAX_CHUNKS_PER_RUN statements
-// per run, shared equally by its steps (10 each today, so up to 10000 rows per table and day: five projects at the
-// full daily budget). Workers Free allows 50 D1 queries per invocation; rows left over go on the next run.
+// per run, shared equally by its steps (10 each today). Workers Free allows 50 D1 queries per invocation.
 export const PURGE_CHUNK_ROWS = 1000;
 export const PURGE_MAX_CHUNKS_PER_RUN = 30;
+// A run stops once D1 reports this many rows written (meta.rows_written: each deleted row plus its index entries),
+// a fifth of D1 Free's 100000 a day, so the purge never uses up the writes ingest needs. That is about 5000 event
+// rows (4 writes each) or 6600 counter rows (3 each) a day; rows left over go on the next run.
+export const PURGE_MAX_ROWS_WRITTEN_PER_RUN = 20000;

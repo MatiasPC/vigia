@@ -35,9 +35,18 @@ const HIDDEN = [
   0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e,
   0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0x2066, 0x2067, 0x2068, 0x2069, 0xfeff,
   0xe0000, 0xe0001, 0xe0041, 0xe007f,
+  // Fix round 1 ruling: variation selectors (they can carry bytes after any visible character), the Arabic letter
+  // mark, the Mongolian vowel separator, the soft hyphen, interlinear annotation controls and the Hangul fillers.
+  0xfe00, 0xfe0f, 0xe0100, 0xe01ef, 0x061c, 0x180e, 0x00ad, 0xfff9, 0xfffa, 0xfffb, 0x115f, 0x1160, 0x3164, 0xffa0,
 ].map((cp) => String.fromCodePoint(cp));
 const BREAKS = ["\t", "\n", "\v", "\f", "\r", "\u0085"];
-const KEPT = ["a", " ", "é", "ñ", "😀", "\u00a0", "\u200a", "\u2010", "\u2065", "\u206a", "\u{e0080}", "\u{e0100}", "中"];
+const KEPT = [
+  "a", " ", "é", "ñ", "😀", "中",
+  ...[0x00a0, 0x200a, 0x2010, 0x2065, 0x206a, 0xe0080],
+  // The neighbours of each range added in fix round 1.
+  ...[0xfdff, 0xfe10, 0xe00ff, 0xe01f0, 0x061b, 0x061d, 0x180d, 0x180f, 0x00ac, 0x00ae, 0xfff8, 0xfffc],
+  ...[0x115e, 0x1161, 0x3163, 0x3165, 0xff9f, 0xffa1],
+].map((ch) => (typeof ch === "number" ? String.fromCodePoint(ch) : ch));
 
 describe("invisible and control characters", () => {
   it("strips every listed range and keeps visible text", () => {

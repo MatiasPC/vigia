@@ -31,7 +31,10 @@ app.all("/mcp", refuseBrowserOrigin, requireMcpAgent, (c) => {
 app.onError(handleError);
 app.notFound(handleNotFound);
 
-/** The daily Cron Trigger (wrangler.jsonc `triggers.crons`): deletes expired rows in bounded chunks. */
+/**
+ * The daily Cron Trigger (wrangler.jsonc `triggers.crons`): deletes expired rows in bounded chunks and logs one line
+ * with the run's rows written and each step's deleted count and done flag.
+ */
 async function dailyPurge(db: D1Database, now: Date): Promise<void> {
   try {
     console.log("purge", JSON.stringify(await purgeExpired(db, now)));

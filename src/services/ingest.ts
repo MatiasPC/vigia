@@ -221,12 +221,15 @@ function refusalError(limit: Extract<RateLimitDecision, { ok: false }>): ApiErro
   return new ApiError(429, r.code, r.message(retry), { retry_after_seconds: retry, hint: r.hint }, { "retry-after": String(retry) });
 }
 
-/** The one critical event of the day saying a day budget ran out, so the refusals do not go unnoticed. */
+/**
+ * The one critical event of the day saying a day budget ran out, so the refusals do not go unnoticed. It is stored even
+ * when the project's stored-bytes budget is spent (at most two such rows a day per project).
+ */
 async function storeBudgetAlert(db: D1Database, project: ProjectRow, now: Date, kind: "day" | "browser_day"): Promise<void> {
   const { component, message } = BUDGET_ALERTS[kind];
   const alert = EventIn.parse({ service: RESERVED_SERVICE, component, type: "log", severity: "critical", message });
   try {
-    await storeEvents(db, project, [alert], now);
+    await storeEvents(db, project, [alert], now, { pastStorageCap: true });
   } catch (err) {
     console.error("budget_alert_failed", err); // the 429 still goes out
   }
@@ -249,7 +252,7 @@ export async function ingestEvents(
     if (limit.firstOverBudget && (limit.limit === "day" || limit.limit === "browser_day")) await storeBudgetAlert(db, project, now, limit.limit);
     throw refusalError(limit);
   }
-  return storeEvents(db, project, fitRedactionBudget(events, namesRead), now, browser);
+  return storeEvents(db, project, fitRedactionBudget(events, namesRead), now, { browser });
 }
 
 /** The UTF-8 bytes of one stored events row: every column, all text. */
@@ -258,9 +261,16 @@ const EVENT_ROW_BYTES = `length(CAST(id || project_id || service || component ||
 
 /**
  * Stores already-validated, budget-fitted events (counters, sampled rows, catalog) in one atomic batch. Not rate
- * limited. `browser[i]` says whether events[i] is browser-relayed (absent: not).
+ * limited. `browser[i]` says whether events[i] is browser-relayed (absent: not). `pastStorageCap` (the hub's budget
+ * alerts only) stores rows even when the day's stored-bytes budget is spent; their bytes are still added.
  */
-async function storeEvents(db: D1Database, project: ProjectRow, events: EventInput[], now: Date, browser: boolean[] = []): Promise<IngestResult> {
+async function storeEvents(
+  db: D1Database,
+  project: ProjectRow,
+  events: EventInput[],
+  now: Date,
+  { browser = [], pastStorageCap = false }: { browser?: boolean[]; pastStorageCap?: boolean } = {},
+): Promise<IngestResult> {
   const nowIso = now.toISOString();
   const dayKey = dayRowKey(now);
   const prepared = await Promise.all(events.map((e, i) => prepare(project, e, browser[i] ?? false, now)));
@@ -321,14 +331,14 @@ async function storeEvents(db: D1Database, project: ProjectRow, events: EventInp
            (id, project_id, service, component, type, severity, message, stack, ref, fingerprint, environment, release, metadata, occurred_at, received_at)
          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          WHERE (SELECT count FROM event_counters WHERE fingerprint = ? AND hour = ?) <= ?
-           AND COALESCE((SELECT stored_bytes FROM rate_limits WHERE project_id = ? AND minute = ?), 0) < ?
+           AND (? OR COALESCE((SELECT stored_bytes FROM rate_limits WHERE project_id = ? AND minute = ?), 0) < ?)
          RETURNING id`,
       )
       .bind(
         p.id, project.id, p.service, p.component, p.type, p.severity, p.message, p.stack, p.ref, p.fingerprint,
         p.environment, p.release, p.metadata, p.occurredAt, nowIso,
         p.fingerprint, p.hour, MAX_STORED_PER_FINGERPRINT_HOUR - 1 + size - index,
-        project.id, dayKey, STORED_BYTES_PER_PROJECT_PER_DAY,
+        pastStorageCap ? 1 : 0, project.id, dayKey, STORED_BYTES_PER_PROJECT_PER_DAY,
       );
   });
   // Nothing is written when no row was stored (GROUP BY yields no row).
