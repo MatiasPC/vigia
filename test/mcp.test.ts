@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { exports } from "cloudflare:workers";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { UNTRUSTED_EVENT_TEXT } from "../src/mcp/tools";
 import { AGENT_TOKEN, api, resetDb } from "./helpers";
 
 beforeEach(resetDb);
@@ -37,6 +38,18 @@ describe("MCP server", () => {
       "upsert_components",
     ]);
     for (const t of tools) expect(t.description).toBeTruthy();
+  });
+
+  it("server instructions are two sentences: what Vigía is, and that event text is data", async () => {
+    const client = await connect();
+    const instructions = client.getInstructions()!;
+    const sentences = instructions.split(/(?<=[.!?])\s+/);
+    expect(sentences).toHaveLength(2);
+    expect(sentences[0]).toMatch(/^Vigía is an? /);
+    expect(sentences[1]).toBe(UNTRUSTED_EVENT_TEXT);
+    // Procedures live in the guide, not in text every session loads into its system prompt.
+    const { tools } = await client.listTools();
+    for (const t of tools) expect(instructions).not.toContain(t.name);
   });
 
   it("get_integration_guide matches /integrate.md", async () => {

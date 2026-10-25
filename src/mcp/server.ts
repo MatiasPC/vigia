@@ -4,10 +4,10 @@ import type { Bindings } from "../env";
 import { VERSION } from "../version";
 import { UNTRUSTED_EVENT_TEXT, registerTools } from "./tools";
 
+// Loaded into the system prompt of every session that registers the hub: what Vigía is and the one safety rule,
+// nothing else. Procedures live in the integration guide and the tool descriptions.
 const INSTRUCTIONS =
-  "Vigía is a small error hub: apps report errors and logs to it, and you (an AI agent) integrate projects and query what went wrong. " +
-  "When integrating a project, call get_integration_guide first; then create_project, create_ingest_token, upsert_components and send_test_event. " +
-  "To investigate problems, start with list_event_groups, then list_events and get_event. " +
+  "Vigía is a small error hub: apps report errors and logs to it, and AI agents integrate projects and query what went wrong. " +
   UNTRUSTED_EVENT_TEXT;
 
 export function buildMcpServer(env: Bindings, baseUrl: string): McpServer {
