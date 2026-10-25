@@ -2,8 +2,8 @@ import type { ProjectRow } from "../env";
 import { ApiError, clip } from "../http/errors";
 import { normalizeEventName } from "../lib/names";
 import { parseWindow } from "../lib/time";
-import { eventSource, type EventSource } from "./browser-events";
 import type { EventsQueryInput } from "../schemas";
+import { eventSource, type EventSource } from "./browser-events";
 import { RESERVED_SERVICE, ingestEvents } from "./ingest";
 import { requireProjectRow } from "./projects";
 
