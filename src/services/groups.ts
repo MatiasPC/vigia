@@ -2,6 +2,7 @@ import { normalizeEventName } from "../lib/names";
 import { severityFromRank, type Severity } from "../lib/severity";
 import { hourBucket, parseWindow } from "../lib/time";
 import type { GroupsQueryInput } from "../schemas";
+import { BROWSER_ORIGIN, type EventSource } from "./browser-events";
 import { requireProjectRow } from "./projects";
 
 const DEFAULT_LIMIT = 20;
@@ -24,6 +25,8 @@ export interface Group {
   last_seen: string;
   is_new: boolean;
   sample_event_id: string | null;
+  /** The sample event's source ("browser" when browser-relayed); null without a sample. */
+  sample_source: EventSource | null;
 }
 
 export interface GroupsResult {
@@ -50,6 +53,7 @@ interface GroupRow {
   paths: string | null;
   documented: number | null;
   sample_event_id: string | null;
+  sample_origin: unknown;
   total: number;
   ngroups: number;
 }
@@ -111,16 +115,18 @@ export async function listGroups(db: D1Database, q: GroupsQueryInput): Promise<G
          (SELECT first_at FROM event_counters a WHERE a.fingerprint = w.fingerprint ORDER BY hour ASC LIMIT 1) AS first_seen,
          l.last_at AS last_seen,
          cm.description, cm.paths, cm.documented,
-         (SELECT id FROM events ev WHERE ev.fingerprint = w.fingerprint AND ev.occurred_at <= ?
-            ORDER BY ev.occurred_at DESC, ev.id DESC LIMIT 1) AS sample_event_id
+         s.id AS sample_event_id,
+         CASE WHEN json_valid(s.metadata) THEN json_extract(s.metadata, '$.origin') END AS sample_origin
        FROM win w
        JOIN event_counters l ON l.fingerprint = w.fingerprint
          AND l.hour = (SELECT MAX(hour) FROM event_counters m WHERE m.fingerprint = w.fingerprint AND m.hour <= ?)
        JOIN projects p ON p.id = l.project_id
        LEFT JOIN components cm ON cm.project_id = l.project_id AND cm.service = l.service AND cm.component = l.component
+       LEFT JOIN events s ON s.id = (SELECT id FROM events ev WHERE ev.fingerprint = w.fingerprint AND ev.occurred_at <= ?
+            ORDER BY ev.occurred_at DESC, ev.id DESC LIMIT 1)
        ORDER BY w.sev DESC, w.cnt DESC, w.fingerprint`,
     )
-    .bind(lo, hi, ...filterArgs, limit, prevLo, lo, window.until, hi)
+    .bind(lo, hi, ...filterArgs, limit, prevLo, lo, hi, window.until)
     .all<GroupRow>();
 
   const groups: Group[] = results.map((r) => ({
@@ -141,6 +147,7 @@ export async function listGroups(db: D1Database, q: GroupsQueryInput): Promise<G
     last_seen: r.last_seen,
     is_new: r.first_seen >= window.since,
     sample_event_id: r.sample_event_id,
+    sample_source: r.sample_event_id === null ? null : r.sample_origin === BROWSER_ORIGIN ? "browser" : "server",
   }));
 
   return {

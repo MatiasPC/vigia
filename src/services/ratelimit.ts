@@ -1,60 +1,86 @@
-import { DAILY_EVENT_BUDGET, RATE_LIMIT_PER_MINUTE } from "../config";
+import { BROWSER_DAILY_BUDGET, BROWSER_RATE_LIMIT_PER_MINUTE, DAILY_EVENT_BUDGET, RATE_LIMIT_PER_MINUTE } from "../config";
 import { minuteBucket } from "../lib/time";
+
+/** Which limit refused: the project's minute or day, or the browser-relayed events' own minute or day. */
+export type LimitKind = "minute" | "day" | "browser_minute" | "browser_day";
 
 export type RateLimitDecision =
   | { ok: true }
   | {
       ok: false;
-      limit: "minute" | "day";
+      limit: LimitKind;
       retryAfterSeconds: number;
-      /** True for the one refusal that ran the project's budget out today (it should tell someone). */
+      /** True for the one refusal that ran this day budget (project or browser) out today (it should tell someone). */
       firstOverBudget: boolean;
     };
 
 // rate_limits rows per project: one per minute (`YYYY-MM-DDTHH:MM`), folded on the first accepted request of
 // the next minute into `day:YYYY-MM-DD`; `day:YYYY-MM-DD:over` marks the day the budget ran out, so refusals
 // stick until 00:00 UTC. Day total = day row + today's unfolded minute rows, so folding never changes it.
-// Bind order shared by both statements: ?1 project, ?2 minute, ?3 day row, ?4/?5 today's minute range, ?6 marker.
+// Each row's `browser` column counts the browser-relayed events among its `count` (they spend both budgets), and
+// `day:YYYY-MM-DD:browser-over` marks the day the browser budget ran out.
+// Bind order shared by both statements: ?1 project, ?2 minute, ?3 day row, ?4/?5 today's minute range, ?6 marker,
+// ?7 browser marker.
 const MINUTE_COUNT = "COALESCE((SELECT count FROM rate_limits WHERE project_id = ?1 AND minute = ?2), 0)";
 const DAY_COUNT = `(COALESCE((SELECT count FROM rate_limits WHERE project_id = ?1 AND minute = ?3), 0)
   + COALESCE((SELECT SUM(count) FROM rate_limits WHERE project_id = ?1 AND minute >= ?4 AND minute < ?5), 0))`;
 const OVER = "EXISTS (SELECT 1 FROM rate_limits WHERE project_id = ?1 AND minute = ?6)";
+const BROWSER_MINUTE = "COALESCE((SELECT browser FROM rate_limits WHERE project_id = ?1 AND minute = ?2), 0)";
+const BROWSER_DAY = `(COALESCE((SELECT browser FROM rate_limits WHERE project_id = ?1 AND minute = ?3), 0)
+  + COALESCE((SELECT SUM(browser) FROM rate_limits WHERE project_id = ?1 AND minute >= ?4 AND minute < ?5), 0))`;
+const BROWSER_OVER = "EXISTS (SELECT 1 FROM rate_limits WHERE project_id = ?1 AND minute = ?7)";
 
 // Per-isolate memory of refusals, so a storm is answered without touching D1. An optimisation only: it holds
 // a project only while D1 would refuse every request too (a full minute, a closed day), and a fresh isolate asks D1.
+// The browser maps refuse only requests that carry browser events.
 const refusedMinute = new Map<string, string>(); // project id -> minute bucket
 const refusedDay = new Map<string, string>(); // project id -> UTC day
+const refusedBrowserMinute = new Map<string, string>();
+const refusedBrowserDay = new Map<string, string>();
 
-function refusal(limit: "minute" | "day", now: Date, firstOverBudget = false): RateLimitDecision {
+function refusal(limit: LimitKind, now: Date, firstOverBudget = false): RateLimitDecision {
   const retryAfterSeconds =
-    limit === "minute"
+    limit === "minute" || limit === "browser_minute"
       ? Math.max(1, 60 - now.getUTCSeconds())
       : Math.max(1, Math.ceil((Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1) - now.getTime()) / 1000));
   return { ok: false, limit, retryAfterSeconds, firstOverBudget };
 }
 
+/** The key of a project's day row for the UTC day of `now` (it also tracks the day's stored event bytes). */
+export const dayRowKey = (now: Date) => `day:${now.toISOString().slice(0, 10)}`;
+
 /**
- * Counts `n` events against the project's per-minute limit and daily budget. A refused request writes nothing
- * (its events are not counted), except the single marker row of the refusal that runs the budget out.
+ * Counts `n` events, `browser` of them browser-relayed, against the project's per-minute limit and daily budget and
+ * the browser events' own (both must fit). A refused request writes nothing (its events are not counted), except
+ * the single marker row of the refusal that runs a day budget out. When several limits refuse, the one that lasts
+ * longest is reported: project day, browser day, project minute, browser minute.
  */
-export async function consumeRateLimit(db: D1Database, projectId: string, n: number, now: Date): Promise<RateLimitDecision> {
+export async function consumeRateLimit(db: D1Database, projectId: string, n: number, now: Date, browser = 0): Promise<RateLimitDecision> {
   const iso = now.toISOString();
   const minute = minuteBucket(iso);
   const day = iso.slice(0, 10);
   if (refusedDay.get(projectId) === day) return refusal("day", now);
+  if (browser > 0 && refusedBrowserDay.get(projectId) === day) return refusal("browser_day", now);
   if (refusedMinute.get(projectId) === minute) return refusal("minute", now);
+  if (browser > 0 && refusedBrowserMinute.get(projectId) === minute) return refusal("browser_minute", now);
 
-  const keys = [projectId, minute, `day:${day}`, `${day}T00:00`, `${day}T24:00`, `day:${day}:over`];
+  const keys = [projectId, minute, dayRowKey(now), `${day}T00:00`, `${day}T24:00`, `day:${day}:over`, `day:${day}:browser-over`];
   const [state, taken] = await db.batch<Record<string, number>>([
-    db.prepare(`SELECT ${MINUTE_COUNT} AS minute_count, ${DAY_COUNT} AS day_count, ${OVER} AS over`).bind(...keys),
     db
       .prepare(
-        `INSERT INTO rate_limits (project_id, minute, count)
-         SELECT ?1, ?2, ?7 WHERE ${MINUTE_COUNT} + ?7 <= ?8 AND ${DAY_COUNT} + ?7 <= ?9 AND NOT ${OVER}
-         ON CONFLICT(project_id, minute) DO UPDATE SET count = count + excluded.count
+        `SELECT ${MINUTE_COUNT} AS minute_count, ${DAY_COUNT} AS day_count, ${OVER} AS over,
+           ${BROWSER_MINUTE} AS browser_minute, ${BROWSER_DAY} AS browser_day, ${BROWSER_OVER} AS browser_over`,
+      )
+      .bind(...keys),
+    db
+      .prepare(
+        `INSERT INTO rate_limits (project_id, minute, count, browser)
+         SELECT ?1, ?2, ?8, ?11 WHERE ${MINUTE_COUNT} + ?8 <= ?9 AND ${DAY_COUNT} + ?8 <= ?10 AND NOT ${OVER}
+           AND (?11 = 0 OR (${BROWSER_MINUTE} + ?11 <= ?12 AND ${BROWSER_DAY} + ?11 <= ?13 AND NOT ${BROWSER_OVER}))
+         ON CONFLICT(project_id, minute) DO UPDATE SET count = count + excluded.count, browser = browser + excluded.browser
          RETURNING count`,
       )
-      .bind(...keys, n, RATE_LIMIT_PER_MINUTE, DAILY_EVENT_BUDGET),
+      .bind(...keys, n, RATE_LIMIT_PER_MINUTE, DAILY_EVENT_BUDGET, browser, BROWSER_RATE_LIMIT_PER_MINUTE, BROWSER_DAILY_BUDGET),
   ]);
 
   const count = taken?.results[0]?.count;
@@ -63,12 +89,21 @@ export async function consumeRateLimit(db: D1Database, projectId: string, n: num
     return { ok: true };
   }
 
+  // The state read and the refused insert ran in one transaction, so the state says which limit refused.
   const s = state?.results[0];
   if (s?.over || (s?.day_count ?? 0) + n > DAILY_EVENT_BUDGET) {
     refusedDay.set(projectId, day);
-    return refusal("day", now, !s?.over && (await claimOverMarker(db, projectId, `day:${day}:over`)));
+    return refusal("day", now, !s?.over && (await claimOverMarker(db, projectId, keys[5]!)));
+  }
+  if (browser > 0 && (s?.browser_over || (s?.browser_day ?? 0) + browser > BROWSER_DAILY_BUDGET)) {
+    refusedBrowserDay.set(projectId, day);
+    return refusal("browser_day", now, !s?.browser_over && (await claimOverMarker(db, projectId, keys[6]!)));
   }
   // A batch that does not fit leaves room for a smaller one: remember only a full minute.
+  if (browser > 0 && (s?.minute_count ?? 0) + n <= RATE_LIMIT_PER_MINUTE) {
+    if ((s?.browser_minute ?? 0) >= BROWSER_RATE_LIMIT_PER_MINUTE) refusedBrowserMinute.set(projectId, minute);
+    return refusal("browser_minute", now);
+  }
   if ((s?.minute_count ?? 0) >= RATE_LIMIT_PER_MINUTE) refusedMinute.set(projectId, minute);
   return refusal("minute", now);
 }
@@ -78,10 +113,10 @@ async function foldClosedMinutes(db: D1Database, projectId: string, minute: stri
   await db.batch([
     db
       .prepare(
-        `INSERT INTO rate_limits (project_id, minute, count)
-         SELECT project_id, ?2, SUM(count) FROM rate_limits WHERE project_id = ?1 AND minute >= ?3 AND minute < ?4
+        `INSERT INTO rate_limits (project_id, minute, count, browser)
+         SELECT project_id, ?2, SUM(count), SUM(browser) FROM rate_limits WHERE project_id = ?1 AND minute >= ?3 AND minute < ?4
          GROUP BY project_id
-         ON CONFLICT(project_id, minute) DO UPDATE SET count = count + excluded.count`,
+         ON CONFLICT(project_id, minute) DO UPDATE SET count = count + excluded.count, browser = browser + excluded.browser`,
       )
       .bind(projectId, `day:${day}`, `${day}T00:00`, minute),
     db

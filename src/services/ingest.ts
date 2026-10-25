@@ -1,4 +1,7 @@
 import {
+  BROWSER_DAILY_BUDGET,
+  BROWSER_MAX_MESSAGE_CHARS,
+  BROWSER_RATE_LIMIT_PER_MINUTE,
   CLOCK_FUTURE_TOLERANCE_MS,
   CLOCK_PAST_WINDOW_MS,
   DAILY_EVENT_BUDGET,
@@ -22,8 +25,9 @@ import { severityRank, type Severity } from "../lib/severity";
 import { hourBucket } from "../lib/time";
 import { newId, shortRef } from "../lib/tokens";
 import { EventIn, type EventInput } from "../schemas";
+import { BROWSER_ORIGIN, isBrowserEvent, reduceBrowserEvent } from "./browser-events";
 import { ensureComponentStmts } from "./components";
-import { consumeRateLimit, type RateLimitDecision } from "./ratelimit";
+import { consumeRateLimit, type LimitKind, type RateLimitDecision } from "./ratelimit";
 import { fitRedactionBudget } from "./redaction-budget";
 
 export interface IngestResult {
@@ -114,31 +118,43 @@ function cleanCut(text: string, max: number, strip: (t: string) => string, keepD
   return cutAndRedact(strip(text.slice(0, max + REDACT_LOOKAHEAD_CHARS)), max, keepDigits);
 }
 
-/** cleanMetadata's flat record with invisible characters stripped from its keys and string values. */
-function storedMetadata(meta: Record<string, unknown> | undefined): string {
-  const entries = Object.entries(cleanMetadata(meta)).map(([k, v]) => [stripInvisible(k), typeof v === "string" ? stripInvisible(v) : v]);
+/**
+ * cleanMetadata's flat record with invisible characters stripped from its keys and string values. A browser-relayed
+ * event keeps its origin even if the redaction budget trimmed it, so its `source` is never misreported.
+ */
+function storedMetadata(meta: Record<string, unknown> | undefined, browser: boolean): string {
+  const entries: [string, unknown][] = Object.entries(cleanMetadata(meta)).map(([k, v]) => [stripInvisible(k), typeof v === "string" ? stripInvisible(v) : v]);
+  if (browser) entries.unshift(["origin", BROWSER_ORIGIN]);
   return JSON.stringify(Object.fromEntries(entries)); // own data properties, even for a "__proto__" key
 }
+
+type EventText = Pick<Prepared, "message" | "stack" | "environment" | "release" | "metadata">;
 
 /**
  * The stored free text of one event: invisible characters stripped, cut and redacted. The only place ingest hands
  * event text to the redactor. Service and component are normalized to [a-z0-9._:/-] and refs to [A-Za-z0-9_-]
- * during validation, so no invisible character survives in them either.
+ * during validation, so no invisible character survives in them either. A browser-relayed event (classified before
+ * the redaction budget, see ingestEvents) keeps a one-line message of at most BROWSER_MAX_MESSAGE_CHARS and no stack.
  */
-export function redactEvent(e: EventInput): Pick<Prepared, "message" | "stack" | "environment" | "release" | "metadata"> {
+function eventText(e: EventInput, browser: boolean): EventText {
   return {
-    message: cleanCut(e.message, MAX_MESSAGE_CHARS, stripInvisible),
-    stack: e.stack === undefined ? null : cleanCut(e.stack, MAX_STACK_CHARS, stripInvisibleKeepLines),
+    message: cleanCut(e.message, browser ? BROWSER_MAX_MESSAGE_CHARS : MAX_MESSAGE_CHARS, stripInvisible),
+    stack: e.stack === undefined || browser ? null : cleanCut(e.stack, MAX_STACK_CHARS, stripInvisibleKeepLines),
     environment: e.environment === undefined ? null : cleanCut(e.environment, MAX_ENVIRONMENT_CHARS, stripInvisible),
     // A release is an identifier (usually a commit sha, which often holds 7+ digits in a row): emails are
     // masked, digits are kept, like identifier-like metadata keys.
     release: e.release === undefined ? null : cleanCut(e.release, MAX_RELEASE_CHARS, stripInvisible, true),
-    metadata: storedMetadata(e.metadata),
+    metadata: storedMetadata(e.metadata, browser),
   };
 }
 
-async function prepare(project: ProjectRow, e: EventInput, now: Date): Promise<Prepared> {
-  const text = redactEvent(e);
+/** eventText of one event as received (browser-relayed or not by its own metadata). */
+export function redactEvent(e: EventInput): EventText {
+  return eventText(e, isBrowserEvent(e));
+}
+
+async function prepare(project: ProjectRow, e: EventInput, browser: boolean, now: Date): Promise<Prepared> {
+  const text = eventText(e, browser);
   const occurredAt = clampOccurredAt(e.occurred_at, now);
   return {
     id: newId("evt"),
@@ -161,33 +177,53 @@ async function prepare(project: ProjectRow, e: EventInput, now: Date): Promise<P
   };
 }
 
-const BUDGET_ALERT_MESSAGE = `Daily ingest budget of ${DAILY_EVENT_BUDGET} events exceeded; events are rejected until 00:00 UTC`;
+/** The once-a-day alerts, one per day budget: the project's and the browser-relayed events'. */
+const BUDGET_ALERTS: Record<Extract<LimitKind, "day" | "browser_day">, { component: string; message: string }> = {
+  day: {
+    component: "ingest-budget",
+    message: `Daily ingest budget of ${DAILY_EVENT_BUDGET} events exceeded; events are rejected until 00:00 UTC`,
+  },
+  browser_day: {
+    component: "browser-budget",
+    message: `Daily budget of ${BROWSER_DAILY_BUDGET} browser-relayed events exceeded; events with metadata.origin "${BROWSER_ORIGIN}" are rejected until 00:00 UTC`,
+  },
+};
+
+const REFUSALS: Record<LimitKind, { code: string; message: (retry: number) => string; hint: string }> = {
+  day: {
+    code: "daily_budget_exceeded",
+    message: (retry) => `This project has used its daily budget of ${DAILY_EVENT_BUDGET} events; events are rejected until 00:00 UTC. Retry in ${retry}s.`,
+    hint: "Report only unexpected errors (see the expected-vs-unexpected rule in /integrate.md); the budget resets at 00:00 UTC.",
+  },
+  minute: {
+    code: "rate_limited",
+    message: (retry) => `Too many events: this project is limited to ${RATE_LIMIT_PER_MINUTE} per minute. Retry in ${retry}s.`,
+    hint: "Wait Retry-After seconds before sending again; the limit counts events, not requests.",
+  },
+  browser_day: {
+    code: "browser_daily_budget_exceeded",
+    message: (retry) =>
+      `This project has used its daily budget of ${BROWSER_DAILY_BUDGET} browser-relayed events (metadata.origin "${BROWSER_ORIGIN}"); they are rejected until 00:00 UTC. Retry in ${retry}s.`,
+    hint: "Only browser-relayed events are refused; server-side events are still accepted. The browser budget resets at 00:00 UTC.",
+  },
+  browser_minute: {
+    code: "browser_rate_limited",
+    message: (retry) =>
+      `Too many browser-relayed events (metadata.origin "${BROWSER_ORIGIN}"): this project accepts ${BROWSER_RATE_LIMIT_PER_MINUTE} per minute. Retry in ${retry}s.`,
+    hint: "Wait Retry-After seconds before relaying more browser events; server-side events are still accepted.",
+  },
+};
 
 function refusalError(limit: Extract<RateLimitDecision, { ok: false }>): ApiError {
   const retry = limit.retryAfterSeconds;
-  const extra = { retry_after_seconds: retry };
-  const headers = { "retry-after": String(retry) };
-  if (limit.limit === "day") {
-    return new ApiError(
-      429,
-      "daily_budget_exceeded",
-      `This project has used its daily budget of ${DAILY_EVENT_BUDGET} events; events are rejected until 00:00 UTC. Retry in ${retry}s.`,
-      { ...extra, hint: "Report only unexpected errors (see the expected-vs-unexpected rule in /integrate.md); the budget resets at 00:00 UTC." },
-      headers,
-    );
-  }
-  return new ApiError(
-    429,
-    "rate_limited",
-    `Too many events: this project is limited to ${RATE_LIMIT_PER_MINUTE} per minute. Retry in ${retry}s.`,
-    { ...extra, hint: "Wait Retry-After seconds before sending again; the limit counts events, not requests." },
-    headers,
-  );
+  const r = REFUSALS[limit.limit];
+  return new ApiError(429, r.code, r.message(retry), { retry_after_seconds: retry, hint: r.hint }, { "retry-after": String(retry) });
 }
 
-/** The project's one critical event of the day saying its budget ran out, so the refusals do not go unnoticed. */
-async function storeBudgetAlert(db: D1Database, project: ProjectRow, now: Date): Promise<void> {
-  const alert = EventIn.parse({ service: RESERVED_SERVICE, component: "ingest-budget", type: "log", severity: "critical", message: BUDGET_ALERT_MESSAGE });
+/** The one critical event of the day saying a day budget ran out, so the refusals do not go unnoticed. */
+async function storeBudgetAlert(db: D1Database, project: ProjectRow, now: Date, kind: "day" | "browser_day"): Promise<void> {
+  const { component, message } = BUDGET_ALERTS[kind];
+  const alert = EventIn.parse({ service: RESERVED_SERVICE, component, type: "log", severity: "critical", message });
   try {
     await storeEvents(db, project, [alert], now);
   } catch (err) {
@@ -203,19 +239,25 @@ export async function ingestEvents(
   now: Date = new Date(),
   { hub = false }: { hub?: boolean } = {},
 ): Promise<IngestResult> {
-  const { events, namesRead } = validate(project, body, hub);
-  const limit = await consumeRateLimit(db, project.id, events.length, now);
+  const { events: received, namesRead } = validate(project, body, hub);
+  // Classified as received, before anything is cut, and reduced before the redaction budget is shared out.
+  const browser = received.map(isBrowserEvent);
+  const events = received.map((e, i) => (browser[i] ? reduceBrowserEvent(e) : e));
+  const limit = await consumeRateLimit(db, project.id, events.length, now, browser.filter(Boolean).length);
   if (!limit.ok) {
-    if (limit.firstOverBudget) await storeBudgetAlert(db, project, now);
+    if (limit.firstOverBudget && (limit.limit === "day" || limit.limit === "browser_day")) await storeBudgetAlert(db, project, now, limit.limit);
     throw refusalError(limit);
   }
-  return storeEvents(db, project, fitRedactionBudget(events, namesRead), now);
+  return storeEvents(db, project, fitRedactionBudget(events, namesRead), now, browser);
 }
 
-/** Stores already-validated, budget-fitted events (counters, sampled rows, catalog) in one atomic batch. Not rate limited. */
-async function storeEvents(db: D1Database, project: ProjectRow, events: EventInput[], now: Date): Promise<IngestResult> {
+/**
+ * Stores already-validated, budget-fitted events (counters, sampled rows, catalog) in one atomic batch. Not rate
+ * limited. `browser[i]` says whether events[i] is browser-relayed (absent: not).
+ */
+async function storeEvents(db: D1Database, project: ProjectRow, events: EventInput[], now: Date, browser: boolean[] = []): Promise<IngestResult> {
   const nowIso = now.toISOString();
-  const prepared = await Promise.all(events.map((e) => prepare(project, e, now)));
+  const prepared = await Promise.all(events.map((e, i) => prepare(project, e, browser[i] ?? false, now)));
 
   const groups = new Map<string, Prepared[]>();
   for (const p of prepared) {

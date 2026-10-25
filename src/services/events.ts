@@ -2,6 +2,7 @@ import type { ProjectRow } from "../env";
 import { ApiError, clip } from "../http/errors";
 import { normalizeEventName } from "../lib/names";
 import { parseWindow } from "../lib/time";
+import { eventSource, type EventSource } from "./browser-events";
 import type { EventsQueryInput } from "../schemas";
 import { RESERVED_SERVICE, ingestEvents } from "./ingest";
 import { requireProjectRow } from "./projects";
@@ -22,13 +23,15 @@ export interface EventSummary {
   environment: string | null;
   release: string | null;
   metadata: Record<string, unknown>;
+  /** "browser" for a browser-relayed event (metadata.origin "client-error"), else "server". */
+  source: EventSource;
   occurred_at: string;
   received_at: string;
   stack_head: string | null;
 }
 export type EventFull = EventSummary & { stack: string | null };
 
-interface EventRow extends Omit<EventSummary, "metadata" | "stack_head"> {
+interface EventRow extends Omit<EventSummary, "metadata" | "source" | "stack_head"> {
   metadata: string;
   stack: string | null;
 }
@@ -46,10 +49,14 @@ function parseMetadata(raw: string): Record<string, unknown> {
   return {};
 }
 
-function toFull({ stack, metadata, ...rest }: EventRow): EventFull {
+function toFull({ stack, metadata, occurred_at, received_at, ...rest }: EventRow): EventFull {
+  const meta = parseMetadata(metadata);
   return {
     ...rest,
-    metadata: parseMetadata(metadata),
+    metadata: meta,
+    source: eventSource(meta),
+    occurred_at,
+    received_at,
     stack_head: stack === null ? null : stack.split("\n").slice(0, STACK_HEAD_LINES).join("\n"),
     stack,
   };
