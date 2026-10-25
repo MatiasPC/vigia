@@ -1,14 +1,15 @@
 import { Hono } from "hono";
 import { MAX_BODY_BYTES } from "./config";
-import type { AppEnv } from "./env";
+import type { AppEnv, Bindings } from "./env";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { requireMcpAgent } from "./http/auth";
 import { buildMcpServer } from "./mcp/server";
-import { handleError, handleNotFound } from "./http/errors";
+import { handleError, handleNotFound, logError } from "./http/errors";
 import { httpsOnly, refuseBrowserOrigin, securityHeaders } from "./http/security";
 import { eventRoutes } from "./routes/events";
 import { projectRoutes } from "./routes/projects";
 import { baseUrl, publicRoutes } from "./routes/public";
+import { purgeExpired } from "./services/retention";
 
 const app = new Hono<AppEnv>();
 
@@ -30,4 +31,19 @@ app.all("/mcp", refuseBrowserOrigin, requireMcpAgent, (c) => {
 app.onError(handleError);
 app.notFound(handleNotFound);
 
-export default app;
+/** The daily Cron Trigger (wrangler.jsonc `triggers.crons`): deletes expired rows in bounded chunks. */
+async function dailyPurge(db: D1Database, now: Date): Promise<void> {
+  try {
+    console.log("purge", JSON.stringify(await purgeExpired(db, now)));
+  } catch (err) {
+    logError("purge_failed", err);
+    throw err; // the invocation shows as failed; what is left is deleted by the next run
+  }
+}
+
+export default {
+  fetch: app.fetch,
+  scheduled(controller, env, ctx) {
+    ctx.waitUntil(dailyPurge(env.DB, new Date(controller.scheduledTime)));
+  },
+} satisfies ExportedHandler<Bindings>;

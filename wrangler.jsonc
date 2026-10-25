@@ -15,5 +15,6 @@
       "migrations_dir": "migrations"
     }
   ],
-  "build": { "command": "node scripts/embed.mjs", "watch_dir": ["src", "content", "snippets"] }
+  "build": { "command": "node scripts/embed.mjs", "watch_dir": ["src", "content", "snippets"] },
+  "triggers": { "crons": ["17 3 * * *"] }
 }

@@ -147,9 +147,12 @@ export async function sendTestEvent(
   const result = await ingestEvents(db, project, "test-event", event, new Date(), { hub: true });
   const id = result.ids[0];
   if (!id) {
-    throw new ApiError(429, "test_event_not_stored", "The test event was counted but not stored: too many identical test events this hour.", {
-      hint: "Try again in the next hour, or send a real event to POST /api/v1/events",
-    });
+    throw new ApiError(
+      429,
+      "test_event_not_stored",
+      "The test event was counted but not stored: too many identical test events this hour, or the project used up today's stored-bytes budget.",
+      { hint: "Try again in the next hour (the stored-bytes budget resets at 00:00 UTC), or send a real event to POST /api/v1/events" },
+    );
   }
   const row = await db.prepare("SELECT fingerprint FROM events WHERE id = ?").bind(id).first<{ fingerprint: string }>();
   return { event_id: id, ref: result.refs[0]!, fingerprint: row!.fingerprint };

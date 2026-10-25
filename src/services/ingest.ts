@@ -14,6 +14,7 @@ import {
   MAX_STORED_PER_FINGERPRINT_HOUR,
   RATE_LIMIT_PER_MINUTE,
   REDACT_LOOKAHEAD_CHARS,
+  STORED_BYTES_PER_PROJECT_PER_DAY,
 } from "../config";
 import type { ProjectRow } from "../env";
 import { ApiError, clip, fromZod } from "../http/errors";
@@ -27,7 +28,7 @@ import { newId, shortRef } from "../lib/tokens";
 import { EventIn, type EventInput } from "../schemas";
 import { BROWSER_ORIGIN, isBrowserEvent, reduceBrowserEvent } from "./browser-events";
 import { ensureComponentStmts } from "./components";
-import { consumeRateLimit, type LimitKind, type RateLimitDecision } from "./ratelimit";
+import { consumeRateLimit, dayRowKey, type LimitKind, type RateLimitDecision } from "./ratelimit";
 import { fitRedactionBudget } from "./redaction-budget";
 
 export interface IngestResult {
@@ -251,12 +252,17 @@ export async function ingestEvents(
   return storeEvents(db, project, fitRedactionBudget(events, namesRead), now, browser);
 }
 
+/** The UTF-8 bytes of one stored events row: every column, all text. */
+const EVENT_ROW_BYTES = `length(CAST(id || project_id || service || component || type || severity || message || IFNULL(stack, '') || ref
+  || fingerprint || IFNULL(environment, '') || IFNULL(release, '') || metadata || occurred_at || received_at AS BLOB))`;
+
 /**
  * Stores already-validated, budget-fitted events (counters, sampled rows, catalog) in one atomic batch. Not rate
  * limited. `browser[i]` says whether events[i] is browser-relayed (absent: not).
  */
 async function storeEvents(db: D1Database, project: ProjectRow, events: EventInput[], now: Date, browser: boolean[] = []): Promise<IngestResult> {
   const nowIso = now.toISOString();
+  const dayKey = dayRowKey(now);
   const prepared = await Promise.all(events.map((e, i) => prepare(project, e, browser[i] ?? false, now)));
 
   const groups = new Map<string, Prepared[]>();
@@ -269,7 +275,10 @@ async function storeEvents(db: D1Database, project: ProjectRow, events: EventInp
   const groupList = [...groups.values()];
 
   // One atomic batch: counter upserts first, then each event is inserted only if its position in the
-  // group still fits under the per-fingerprint-hour sample cap (decided from the counter row in the same transaction).
+  // group still fits under the per-fingerprint-hour sample cap (decided from the counter row in the same transaction)
+  // and the project's stored bytes for the UTC day are under STORED_BYTES_PER_PROJECT_PER_DAY; then the bytes of the
+  // rows just stored are added to the day row. The cap is checked per batch, so a day overshoots it by at most one
+  // request's rows (bounded by the body cap and the redaction budget).
   const counterStmts = groupList.map((g) => {
     const first = g[0]!;
     const last = g[g.length - 1]!;
@@ -312,17 +321,32 @@ async function storeEvents(db: D1Database, project: ProjectRow, events: EventInp
            (id, project_id, service, component, type, severity, message, stack, ref, fingerprint, environment, release, metadata, occurred_at, received_at)
          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          WHERE (SELECT count FROM event_counters WHERE fingerprint = ? AND hour = ?) <= ?
+           AND COALESCE((SELECT stored_bytes FROM rate_limits WHERE project_id = ? AND minute = ?), 0) < ?
          RETURNING id`,
       )
       .bind(
         p.id, project.id, p.service, p.component, p.type, p.severity, p.message, p.stack, p.ref, p.fingerprint,
         p.environment, p.release, p.metadata, p.occurredAt, nowIso,
         p.fingerprint, p.hour, MAX_STORED_PER_FINGERPRINT_HOUR - 1 + size - index,
+        project.id, dayKey, STORED_BYTES_PER_PROJECT_PER_DAY,
       );
   });
+  // Nothing is written when no row was stored (GROUP BY yields no row).
+  const storedBytesStmt = db
+    .prepare(
+      `INSERT INTO rate_limits (project_id, minute, count, stored_bytes)
+       SELECT ?1, ?2, 0, SUM(${EVENT_ROW_BYTES}) FROM events WHERE id IN (SELECT value FROM json_each(?3)) GROUP BY project_id
+       ON CONFLICT(project_id, minute) DO UPDATE SET stored_bytes = stored_bytes + excluded.stored_bytes`,
+    )
+    .bind(project.id, dayKey, JSON.stringify(prepared.map((p) => p.id)));
 
   const pairs = [...new Map(prepared.map((p) => [`${p.service}\u0000${p.component}`, { service: p.service, component: p.component }])).values()];
-  const results = await db.batch<{ id: string }>([...counterStmts, ...insertStmts, ...ensureComponentStmts(db, project.id, pairs, nowIso)]);
+  const results = await db.batch<{ id: string }>([
+    ...counterStmts,
+    ...insertStmts,
+    storedBytesStmt,
+    ...ensureComponentStmts(db, project.id, pairs, nowIso),
+  ]);
 
   const ids = prepared.map((p, i) => {
     const res = results[counterStmts.length + i];

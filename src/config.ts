@@ -50,3 +50,17 @@ export const BROWSER_RATE_LIMIT_PER_MINUTE = 20;
 export const BROWSER_DAILY_BUDGET = 300;
 // Their message is stored clipped to this many chars, on one line; their stack is dropped.
 export const BROWSER_MAX_MESSAGE_CHARS = 300;
+
+// Storage bound and retention (security audit A-M2), so one token cannot fill D1 (500 MB on the free plan).
+// A daily Cron Trigger (wrangler.jsonc, 03:17 UTC) deletes event rows, counter rows and rate-limit rows older than
+// these many days (services/retention.ts).
+export const EVENT_RETENTION_DAYS = 14;
+export const COUNTER_RETENTION_DAYS = 90;
+export const RATE_LIMIT_RETENTION_DAYS = 2;
+// Once a project's stored event rows reach this many bytes in a UTC day, further events are counted, not stored.
+export const STORED_BYTES_PER_PROJECT_PER_DAY = 4194304;
+// The purge deletes at most PURGE_CHUNK_ROWS rows per statement and runs at most PURGE_MAX_CHUNKS_PER_RUN statements
+// per run, shared equally by its steps (10 each today, so up to 10000 rows per table and day: five projects at the
+// full daily budget). Workers Free allows 50 D1 queries per invocation; rows left over go on the next run.
+export const PURGE_CHUNK_ROWS = 1000;
+export const PURGE_MAX_CHUNKS_PER_RUN = 30;

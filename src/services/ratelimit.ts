@@ -18,7 +18,8 @@ export type RateLimitDecision =
 // the next minute into `day:YYYY-MM-DD`; `day:YYYY-MM-DD:over` marks the day the budget ran out, so refusals
 // stick until 00:00 UTC. Day total = day row + today's unfolded minute rows, so folding never changes it.
 // Each row's `browser` column counts the browser-relayed events among its `count` (they spend both budgets), and
-// `day:YYYY-MM-DD:browser-over` marks the day the browser budget ran out.
+// `day:YYYY-MM-DD:browser-over` marks the day the browser budget ran out. The day row's `stored_bytes` sums the bytes
+// of the events stored that day (services/ingest.ts caps it); the fold never touches it.
 // Bind order shared by both statements: ?1 project, ?2 minute, ?3 day row, ?4/?5 today's minute range, ?6 marker,
 // ?7 browser marker.
 const MINUTE_COUNT = "COALESCE((SELECT count FROM rate_limits WHERE project_id = ?1 AND minute = ?2), 0)";
