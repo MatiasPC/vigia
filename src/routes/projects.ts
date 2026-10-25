@@ -3,6 +3,7 @@ import type { AppEnv } from "../env";
 import { requireAgent } from "../http/auth";
 import { parseBody } from "../http/body";
 import { fromZod } from "../http/errors";
+import { withNotice } from "../lib/notice";
 import { ComponentKey, ComponentsUpsert, ProjectCreate, ProjectPatch, TokenCreate } from "../schemas";
 import { sendTestEvent } from "../services/events";
 import { deleteComponent, listComponents, upsertComponents } from "../services/components";
@@ -24,9 +25,9 @@ projectRoutes.post("/", async (c) => {
   return c.json(await createProject(c.env.DB, input), 201);
 });
 
-projectRoutes.get("/", async (c) => c.json({ projects: await listProjects(c.env.DB) }));
+projectRoutes.get("/", async (c) => c.json(withNotice({ projects: await listProjects(c.env.DB) })));
 
-projectRoutes.get("/:slug", async (c) => c.json(await getProject(c.env.DB, c.req.param("slug"))));
+projectRoutes.get("/:slug", async (c) => c.json(withNotice(await getProject(c.env.DB, c.req.param("slug")))));
 
 projectRoutes.patch("/:slug", async (c) => {
   const patch = await parseBody(c, ProjectPatch);
@@ -45,7 +46,7 @@ projectRoutes.delete("/:slug/tokens/:id", async (c) => {
 
 projectRoutes.get("/:slug/components", async (c) => {
   const project = await requireProjectRow(c.env.DB, c.req.param("slug"));
-  return c.json({ components: await listComponents(c.env.DB, project.id) });
+  return c.json(withNotice({ components: await listComponents(c.env.DB, project.id) }));
 });
 
 projectRoutes.put("/:slug/components", async (c) => {

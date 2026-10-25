@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import { AUTO_COMPONENTS_MAX } from "../config";
 import { ApiError, clip } from "../http/errors";
 import { newId } from "../lib/tokens";
 import type { ComponentInput } from "../schemas";
@@ -72,7 +73,12 @@ export async function deleteComponent(db: D1Database, slug: string, service: str
   }
 }
 
-/** Statements that register seen-but-undocumented pairs; existing rows (documented or not) are left untouched. */
+/**
+ * Statements that register seen-but-undocumented pairs, undocumented and with an empty (NULL) description, while the
+ * project has fewer than AUTO_COMPONENTS_MAX of them (security audit A-L11); existing rows (documented or not) are
+ * left untouched. The pair lookup comes first, so a known pair never pays for the (bounded) count. Statements run in
+ * order inside the ingest batch, so the cap holds exactly within a batch too.
+ */
 export function ensureComponentStmts(
   db: D1Database,
   projectId: string,
@@ -83,9 +89,11 @@ export function ensureComponentStmts(
     db
       .prepare(
         `INSERT INTO components (id, project_id, service, component, description, paths, documented, created_at, updated_at)
-         VALUES (?, ?, ?, ?, NULL, '[]', 0, ?, ?)
+         SELECT ?1, ?2, ?3, ?4, NULL, '[]', 0, ?5, ?5
+         WHERE NOT EXISTS (SELECT 1 FROM components WHERE project_id = ?2 AND service = ?3 AND component = ?4)
+           AND (SELECT COUNT(*) FROM (SELECT 1 FROM components WHERE project_id = ?2 AND documented = 0 LIMIT ?6)) < ?6
          ON CONFLICT(project_id, service, component) DO NOTHING`,
       )
-      .bind(newId("cmp"), projectId, p.service, p.component, now, now),
+      .bind(newId("cmp"), projectId, p.service, p.component, now, AUTO_COMPONENTS_MAX),
   );
 }

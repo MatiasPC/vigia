@@ -2,6 +2,7 @@ import type { McpServer, CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Bindings } from "../env";
 import { ApiError, errorBody } from "../http/errors";
+import { withNotice } from "../lib/notice";
 import { renderGuide } from "../routes/public";
 import { ComponentsUpsert, EventsQuery, GroupsQuery, ProjectCreate, TokenCreate } from "../schemas";
 import { upsertComponents } from "../services/components";
@@ -63,7 +64,7 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true },
     },
-    () => run(async () => ({ projects: await listProjects(db) })),
+    () => run(async () => withNotice({ projects: await listProjects(db) })),
   );
 
   server.registerTool(
@@ -73,7 +74,7 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
       inputSchema: z.object({ slug }),
       annotations: { readOnlyHint: true },
     },
-    ({ slug }) => run(() => getProject(db, slug)),
+    ({ slug }) => run(async () => withNotice(await getProject(db, slug))),
   );
 
   server.registerTool(
@@ -114,7 +115,7 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
       inputSchema: EventsQuery,
       annotations: { readOnlyHint: true },
     },
-    (query) => run(() => listEvents(db, query)),
+    (query) => run(async () => withNotice(await listEvents(db, query))),
   );
 
   server.registerTool(
@@ -124,7 +125,7 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
       inputSchema: z.object({ id: z.string().min(1).describe("Event id from list_events, e.g. 'evt_01h...'") }),
       annotations: { readOnlyHint: true },
     },
-    ({ id }) => run(() => getEvent(db, id)),
+    ({ id }) => run(async () => withNotice(await getEvent(db, id))),
   );
 
   server.registerTool(
@@ -135,7 +136,7 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
       inputSchema: GroupsQuery,
       annotations: { readOnlyHint: true },
     },
-    (query) => run(() => listGroups(db, query)),
+    (query) => run(async () => withNotice(await listGroups(db, query))),
   );
 
   server.registerTool(

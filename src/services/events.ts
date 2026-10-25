@@ -3,7 +3,7 @@ import { ApiError, clip } from "../http/errors";
 import { normalizeEventName } from "../lib/names";
 import { parseWindow } from "../lib/time";
 import type { EventsQueryInput } from "../schemas";
-import { ingestEvents } from "./ingest";
+import { RESERVED_SERVICE, ingestEvents } from "./ingest";
 import { requireProjectRow } from "./projects";
 
 const STACK_HEAD_LINES = 10;
@@ -136,14 +136,8 @@ export async function sendTestEvent(
   db: D1Database,
   project: ProjectRow,
 ): Promise<{ event_id: string; ref: string; fingerprint: string }> {
-  const result = await ingestEvents(db, project, "test-event", {
-    service: "vigia",
-    component: "connection-test",
-    type: "log",
-    severity: "info",
-    message: "Vigía connection test",
-    environment: "test",
-  });
+  const event = { service: RESERVED_SERVICE, component: "connection-test", type: "log", severity: "info", message: "Vigía connection test", environment: "test" };
+  const result = await ingestEvents(db, project, "test-event", event, new Date(), { hub: true });
   const id = result.ids[0];
   if (!id) {
     throw new ApiError(429, "test_event_not_stored", "The test event was counted but not stored: too many identical test events this hour.", {

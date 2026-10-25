@@ -10,10 +10,12 @@ import {
   MAX_STACK_CHARS,
   MAX_STORED_PER_FINGERPRINT_HOUR,
   RATE_LIMIT_PER_MINUTE,
+  REDACT_LOOKAHEAD_CHARS,
 } from "../config";
 import type { ProjectRow } from "../env";
 import { ApiError, clip, fromZod } from "../http/errors";
 import { fingerprint } from "../lib/fingerprint";
+import { stripInvisible, stripInvisibleKeepLines } from "../lib/invisible";
 import { nameReads } from "../lib/names";
 import { cleanMetadata, cutAndRedact } from "../lib/redact";
 import { severityRank, type Severity } from "../lib/severity";
@@ -48,8 +50,15 @@ interface Prepared {
   hour: string;
 }
 
-/** Validates the body; `namesRead` is what name normalization handed the redactor (counted in its budget). */
-function validate(project: ProjectRow, body: unknown): { events: EventInput[]; isBatch: boolean; namesRead: number } {
+/** The hub's own service name (budget alerts, test events); an event from an app that claims it is renamed. */
+export const RESERVED_SERVICE = "vigia";
+const RENAMED_SERVICE = "client-vigia";
+
+/**
+ * Validates the body; `namesRead` is what name normalization handed the redactor (counted in its budget).
+ * Unless `hub` (an event the hub writes itself), the reserved service name is renamed, so apps cannot pose as the hub.
+ */
+function validate(project: ProjectRow, body: unknown, hub: boolean): { events: EventInput[]; isBatch: boolean; namesRead: number } {
   const isBatch = Array.isArray(body);
   const list: unknown[] = isBatch ? body : [body];
   if (list.length === 0) {
@@ -74,7 +83,7 @@ function validate(project: ProjectRow, body: unknown): { events: EventInput[]; i
         hint: "Omit 'project' or send the slug the token was issued for.",
       });
     }
-    return parsed.data;
+    return !hub && parsed.data.service === RESERVED_SERVICE ? { ...parsed.data, service: RENAMED_SERVICE } : parsed.data;
   });
   return { events, isBatch, namesRead };
 }
@@ -96,16 +105,35 @@ function pickRef(supplied: string | undefined): string {
   return ref !== undefined && REF_RE.test(ref) ? ref : shortRef();
 }
 
-/** The stored free text of one event, cut and redacted. The only place ingest hands event text to the redactor. */
+/**
+ * Strips invisible characters (lib/invisible.ts) from the part of `text` that cutAndRedact(text, max) reads, then
+ * cuts and redacts it. Stripping first means a hidden character cannot split an email or a digit run past the masks,
+ * and the strip pass reads no more than the redactor does (so the redaction budget bounds it too).
+ */
+function cleanCut(text: string, max: number, strip: (t: string) => string, keepDigits = false): string {
+  return cutAndRedact(strip(text.slice(0, max + REDACT_LOOKAHEAD_CHARS)), max, keepDigits);
+}
+
+/** cleanMetadata's flat record with invisible characters stripped from its keys and string values. */
+function storedMetadata(meta: Record<string, unknown> | undefined): string {
+  const entries = Object.entries(cleanMetadata(meta)).map(([k, v]) => [stripInvisible(k), typeof v === "string" ? stripInvisible(v) : v]);
+  return JSON.stringify(Object.fromEntries(entries)); // own data properties, even for a "__proto__" key
+}
+
+/**
+ * The stored free text of one event: invisible characters stripped, cut and redacted. The only place ingest hands
+ * event text to the redactor. Service and component are normalized to [a-z0-9._:/-] and refs to [A-Za-z0-9_-]
+ * during validation, so no invisible character survives in them either.
+ */
 export function redactEvent(e: EventInput): Pick<Prepared, "message" | "stack" | "environment" | "release" | "metadata"> {
   return {
-    message: cutAndRedact(e.message, MAX_MESSAGE_CHARS),
-    stack: e.stack === undefined ? null : cutAndRedact(e.stack, MAX_STACK_CHARS),
-    environment: e.environment === undefined ? null : cutAndRedact(e.environment, MAX_ENVIRONMENT_CHARS),
+    message: cleanCut(e.message, MAX_MESSAGE_CHARS, stripInvisible),
+    stack: e.stack === undefined ? null : cleanCut(e.stack, MAX_STACK_CHARS, stripInvisibleKeepLines),
+    environment: e.environment === undefined ? null : cleanCut(e.environment, MAX_ENVIRONMENT_CHARS, stripInvisible),
     // A release is an identifier (usually a commit sha, which often holds 7+ digits in a row): emails are
     // masked, digits are kept, like identifier-like metadata keys.
-    release: e.release === undefined ? null : cutAndRedact(e.release, MAX_RELEASE_CHARS, true),
-    metadata: JSON.stringify(cleanMetadata(e.metadata)),
+    release: e.release === undefined ? null : cleanCut(e.release, MAX_RELEASE_CHARS, stripInvisible, true),
+    metadata: storedMetadata(e.metadata),
   };
 }
 
@@ -159,7 +187,7 @@ function refusalError(limit: Extract<RateLimitDecision, { ok: false }>): ApiErro
 
 /** The project's one critical event of the day saying its budget ran out, so the refusals do not go unnoticed. */
 async function storeBudgetAlert(db: D1Database, project: ProjectRow, now: Date): Promise<void> {
-  const alert = EventIn.parse({ service: "vigia", component: "ingest-budget", type: "log", severity: "critical", message: BUDGET_ALERT_MESSAGE });
+  const alert = EventIn.parse({ service: RESERVED_SERVICE, component: "ingest-budget", type: "log", severity: "critical", message: BUDGET_ALERT_MESSAGE });
   try {
     await storeEvents(db, project, [alert], now);
   } catch (err) {
@@ -173,8 +201,9 @@ export async function ingestEvents(
   _tokenId: string,
   body: unknown,
   now: Date = new Date(),
+  { hub = false }: { hub?: boolean } = {},
 ): Promise<IngestResult> {
-  const { events, namesRead } = validate(project, body);
+  const { events, namesRead } = validate(project, body, hub);
   const limit = await consumeRateLimit(db, project.id, events.length, now);
   if (!limit.ok) {
     if (limit.firstOverBudget) await storeBudgetAlert(db, project, now);

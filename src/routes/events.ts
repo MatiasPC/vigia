@@ -5,6 +5,7 @@ import type { AppEnv } from "../env";
 import { requireAgent, requireIngest } from "../http/auth";
 import { readJson } from "../http/body";
 import { fromZod } from "../http/errors";
+import { withNotice } from "../lib/notice";
 import { EventsQuery, GroupsQuery } from "../schemas";
 import { getEvent, listEvents } from "../services/events";
 import { listGroups } from "../services/groups";
@@ -26,9 +27,9 @@ function parseQuery<S extends z.ZodType>(schema: S, query: Record<string, string
   return parsed.data;
 }
 
-eventRoutes.get("/", requireAgent, async (c) => c.json(await listEvents(c.env.DB, parseQuery(EventsQuery, c.req.query()))));
+eventRoutes.get("/", requireAgent, async (c) => c.json(withNotice(await listEvents(c.env.DB, parseQuery(EventsQuery, c.req.query())))));
 
 // Registered before "/:id" so "groups" is not read as an event id.
-eventRoutes.get("/groups", requireAgent, async (c) => c.json(await listGroups(c.env.DB, parseQuery(GroupsQuery, c.req.query()))));
+eventRoutes.get("/groups", requireAgent, async (c) => c.json(withNotice(await listGroups(c.env.DB, parseQuery(GroupsQuery, c.req.query())))));
 
-eventRoutes.get("/:id", requireAgent, async (c) => c.json(await getEvent(c.env.DB, c.req.param("id"))));
+eventRoutes.get("/:id", requireAgent, async (c) => c.json(withNotice(await getEvent(c.env.DB, c.req.param("id")))));

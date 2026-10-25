@@ -38,3 +38,7 @@ export const FAILED_AUTH_LIMIT_PER_MINUTE = 20;
 export const FAILED_AUTH_TRACKED_ADDRESSES = 10_000;
 // Caller-supplied values echoed in error messages are clipped to this many chars.
 export const MAX_REFLECTED_CHARS = 100;
+
+// Catalog rows that events may create (undocumented, empty description) per project (security audit A-L11). Past it,
+// events are still stored and counted, but no catalog row is created for a new service/component pair.
+export const AUTO_COMPONENTS_MAX = 200;
