@@ -51,7 +51,7 @@ npx wrangler secret put AGENT_TOKEN                   # paste a vga_... token (n
 npm run deploy
 ```
 
-Optionally set `PUBLIC_URL` in `wrangler.jsonc` (`vars`) if the hub sits behind a custom domain, so the served guide uses the right URL.
+`PUBLIC_URL` in `wrangler.jsonc` (`vars`) is the URL the hub prints in its guide, `llms.txt`, OpenAPI and MCP texts (never the request's Host); change it if you deploy under another name or a custom domain. The hub only answers https: plain-http `GET`/`HEAD` get a `308` to https, other methods a `403 https_required` (loopback hosts are exempt for `wrangler dev`).
 
 ## Connect your agent
 

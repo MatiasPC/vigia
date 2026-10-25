@@ -1,6 +1,9 @@
 import { env, exports } from "cloudflare:workers";
 
 export const AGENT_TOKEN = "test-agent-token-0123456789abcdef0123";
+export const READ_TOKEN = "vgr_test-read-token-0123456789abcdef0123";
+/** Requests go to this origin; printed URLs must come from PUBLIC_URL instead. */
+export const ORIGIN = "https://vigia.test";
 
 export interface ApiInit {
   method?: string;
@@ -18,7 +21,7 @@ export function api(path: string, init: ApiInit = {}): Promise<Response> {
     body = JSON.stringify(init.body);
     headers["content-type"] ??= "application/json";
   }
-  return exports.default.fetch(new Request(`http://vigia.test${path}`, { method: init.method ?? "GET", headers, body }));
+  return exports.default.fetch(new Request(`${ORIGIN}${path}`, { method: init.method ?? "GET", headers, body }));
 }
 
 const TABLES_CHILDREN_FIRST = ["rate_limits", "event_counters", "events", "components", "ingest_tokens", "projects"];

@@ -17,7 +17,7 @@ describe("public routes", () => {
   it("GET /integrate.md interpolates the hub URL", async () => {
     const r = await api("/integrate.md");
     expect(r.headers.get("content-type")).toContain("text/markdown");
-    expect(await r.text()).toContain("http://vigia.test");
+    expect(await r.text()).toContain(`Hub: ${env.PUBLIC_URL}`);
   });
   it("migrations created every table", async () => {
     const { results } = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table'").all<{ name: string }>();

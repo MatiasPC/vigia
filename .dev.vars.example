@@ -1,1 +1,3 @@
 AGENT_TOKEN=vga_replace_me_with_npm_run_gen-token
+# Local dev only: printed URLs (guide, llms.txt, OpenAPI) point at this hub instead of the deployed one.
+PUBLIC_URL=http://localhost:8787

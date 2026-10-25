@@ -33,7 +33,7 @@ describe("agent auth", () => {
   it("AGENT_TOKEN too short or unset -> 503 agent_token_not_configured", async () => {
     for (const AGENT of ["short", undefined]) {
       const r = await app.fetch(
-        new Request("http://vigia.test/api/v1/projects", { headers: { authorization: "Bearer whatever-token" } }),
+        new Request("https://vigia.test/api/v1/projects", { headers: { authorization: "Bearer whatever-token" } }),
         { DB: env.DB, AGENT_TOKEN: AGENT },
       );
       expect(r.status).toBe(503);

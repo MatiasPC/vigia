@@ -6,7 +6,7 @@ import { AGENT_TOKEN, api, resetDb } from "./helpers";
 beforeEach(resetDb);
 
 async function connect(): Promise<Client> {
-  const transport = new StreamableHTTPClientTransport(new URL("http://vigia.test/mcp"), {
+  const transport = new StreamableHTTPClientTransport(new URL("https://vigia.test/mcp"), {
     requestInit: { headers: { authorization: `Bearer ${AGENT_TOKEN}` } },
     fetch: (url, init) => exports.default.fetch(new Request(url, init)),
   });

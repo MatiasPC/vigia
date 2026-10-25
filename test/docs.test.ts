@@ -1,8 +1,10 @@
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { describe, expect, it } from "vitest";
 import { UNTRUSTED_EVENT_TEXT } from "../src/mcp/tools";
 import { AGENT_TOKEN, api } from "./helpers";
+
+const HUB = env.PUBLIC_URL;
 
 describe("agent-facing docs", () => {
   it("integrate.md covers the ten steps and never leaks a placeholder", async () => {
@@ -17,7 +19,7 @@ describe("agent-facing docs", () => {
       "EdgeRuntime.waitUntil",
       "## Vigía",
       "send_test_event",
-      "http://vigia.test/snippets/reporter.ts",
+      `${HUB}/snippets/reporter.ts`,
       "/api/health",
       "VIGIA_AGENT_TOKEN",
       "vercel env add VIGIA_INGEST_TOKEN production",
@@ -45,7 +47,7 @@ describe("agent-facing docs", () => {
   it("openapi.json lists every route with bearer auth", async () => {
     const doc = (await (await api("/api/v1/openapi.json")).json()) as any;
     expect(doc.openapi).toMatch(/^3\.1/);
-    expect(doc.servers).toEqual([{ url: "http://vigia.test" }]);
+    expect(doc.servers).toEqual([{ url: HUB }]);
     expect(Object.keys(doc.paths)).toEqual(
       expect.arrayContaining([
         "/api/v1/projects",
@@ -84,10 +86,10 @@ describe("agent-facing docs", () => {
   it("llms.txt links the guide and the MCP endpoint", async () => {
     const txt = await (await api("/llms.txt")).text();
     for (const s of [
-      "http://vigia.test/integrate.md",
-      "http://vigia.test/api/v1/openapi.json",
-      "http://vigia.test/snippets/reporter.ts",
-      "http://vigia.test/mcp",
+      `${HUB}/integrate.md`,
+      `${HUB}/api/v1/openapi.json`,
+      `${HUB}/snippets/reporter.ts`,
+      `${HUB}/mcp`,
       "{accepted, stored, ids, refs}",
       "rate_limited",
       "daily_budget_exceeded",
@@ -99,7 +101,7 @@ describe("agent-facing docs", () => {
   });
 
   it("get_integration_guide returns the same text as /integrate.md", async () => {
-    const transport = new StreamableHTTPClientTransport(new URL("http://vigia.test/mcp"), {
+    const transport = new StreamableHTTPClientTransport(new URL("https://vigia.test/mcp"), {
       requestInit: { headers: { authorization: `Bearer ${AGENT_TOKEN}` } },
       fetch: (url, init) => exports.default.fetch(new Request(url, init)),
     });
