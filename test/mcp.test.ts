@@ -1,15 +1,31 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { exports } from "cloudflare:workers";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { env, exports } from "cloudflare:workers";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { UNTRUSTED_EVENT_TEXT } from "../src/mcp/tools";
-import { AGENT_TOKEN, api, resetDb } from "./helpers";
+import app from "../src/index";
+import { READ_TOOLS, UNTRUSTED_EVENT_TEXT } from "../src/mcp/tools";
+import { AGENT_TOKEN, READ_TOKEN, api, resetDb } from "./helpers";
 
 beforeEach(resetDb);
+afterEach(() => vi.restoreAllMocks());
 
-async function connect(): Promise<Client> {
+const ALL_TOOLS = [
+  "create_ingest_token",
+  "create_project",
+  "get_event",
+  "get_integration_guide",
+  "get_project",
+  "list_event_groups",
+  "list_events",
+  "list_projects",
+  "send_test_event",
+  "upsert_components",
+];
+const READ_TOOL_NAMES = ["get_event", "get_integration_guide", "get_project", "list_event_groups", "list_events", "list_projects"];
+
+async function connect(token = AGENT_TOKEN, fetchImpl: (req: Request) => Response | Promise<Response> = (req) => exports.default.fetch(req)): Promise<Client> {
   const transport = new StreamableHTTPClientTransport(new URL("https://vigia.test/mcp"), {
-    requestInit: { headers: { authorization: `Bearer ${AGENT_TOKEN}` } },
-    fetch: (url, init) => exports.default.fetch(new Request(url, init)),
+    requestInit: { headers: { authorization: `Bearer ${token}` } },
+    fetch: async (url, init) => fetchImpl(new Request(url, init)),
   });
   const client = new Client({ name: "test", version: "1" });
   await client.connect(transport);
@@ -25,18 +41,7 @@ describe("MCP server", () => {
   it("a modern client lists all tools", async () => {
     const client = await connect();
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual([
-      "create_ingest_token",
-      "create_project",
-      "get_event",
-      "get_integration_guide",
-      "get_project",
-      "list_event_groups",
-      "list_events",
-      "list_projects",
-      "send_test_event",
-      "upsert_components",
-    ]);
+    expect(tools.map((t) => t.name).sort()).toEqual(ALL_TOOLS);
     for (const t of tools) expect(t.description).toBeTruthy();
   });
 
@@ -117,6 +122,73 @@ describe("MCP server", () => {
     const data = (await r.text()).split("\n").find((l) => l.startsWith("data: "));
     const body = JSON.parse(data!.slice(6)) as { result: { serverInfo: { name: string } } };
     expect(body.result.serverInfo.name).toBe("vigia");
+  });
+
+  it("a session with the read token lists only the read tools", async () => {
+    const client = await connect(READ_TOKEN);
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual(READ_TOOL_NAMES);
+    expect([...READ_TOOLS].sort()).toEqual(READ_TOOL_NAMES);
+    for (const t of tools) expect(t.annotations?.readOnlyHint).toBe(true);
+  });
+
+  it("the read session's tools work and its write tools cannot be called", async () => {
+    const admin = await connect();
+    await admin.callTool({ name: "create_project", arguments: { slug: "adp", name: "ADP CRM" } });
+    await admin.callTool({ name: "send_test_event", arguments: { slug: "adp" } });
+
+    const reader = await connect(READ_TOKEN);
+    const listed = JSON.parse(textOf(await reader.callTool({ name: "list_events", arguments: { project: "adp" } })));
+    expect(listed.events).toHaveLength(1);
+    const guide = await reader.callTool({ name: "get_integration_guide", arguments: {} });
+    expect(guide.isError).toBeFalsy();
+
+    const writes: [string, Record<string, unknown>][] = [
+      ["create_project", { slug: "evil", name: "Evil" }],
+      ["create_ingest_token", { slug: "adp" }],
+      ["upsert_components", { slug: "adp", components: [{ service: "web", component: "x", description: "x" }] }],
+      ["send_test_event", { slug: "adp" }],
+    ];
+    for (const [name, args] of writes) {
+      const outcome = await reader.callTool({ name, arguments: args }).then(
+        (r) => r,
+        (e: unknown) => ({ isError: true, thrown: String(e) }),
+      );
+      expect(outcome.isError, name).toBe(true);
+    }
+    const projects = JSON.parse(textOf(await admin.callTool({ name: "list_projects", arguments: {} })));
+    expect(projects.projects.map((p: { slug: string }) => p.slug)).toEqual(["adp"]);
+    const project = JSON.parse(textOf(await admin.callTool({ name: "get_project", arguments: { slug: "adp" } })));
+    expect(project.tokens).toHaveLength(1);
+    expect(project.components.map((c: { component: string }) => c.component)).not.toContain("x");
+    const events = JSON.parse(textOf(await admin.callTool({ name: "list_events", arguments: { project: "adp" } })));
+    expect(events.events).toHaveLength(1);
+  });
+
+  it("an unexpected tool error returns the generic internal_error body; the log has no secrets", async () => {
+    const secret = "vgi_" + "s".repeat(43);
+    const failingDb = new Proxy(env.DB, {
+      get(target, prop) {
+        if (prop === "prepare") return () => {
+          throw new Error(`D1 exploded near token ${secret} (Bearer ${AGENT_TOKEN})`);
+        };
+        const v = Reflect.get(target, prop);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const client = await connect(AGENT_TOKEN, (req) => app.fetch(req, { ...env, DB: failingDb }));
+    const result = await client.callTool({ name: "list_projects", arguments: {} });
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(textOf(result))).toEqual({
+      error: { code: "internal_error", message: "Unexpected server error. Retry; if it persists, check the Worker logs." },
+    });
+    expect(textOf(result)).not.toContain("exploded");
+    const logged = JSON.stringify(log.mock.calls);
+    expect(logged).toContain("list_projects");
+    expect(logged).toContain("exploded");
+    expect(logged).not.toContain(secret);
+    expect(logged).not.toContain(AGENT_TOKEN);
   });
 
   it("/mcp requires the agent token", async () => {

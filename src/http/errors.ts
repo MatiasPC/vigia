@@ -48,15 +48,34 @@ export function errorBody(err: ApiError) {
   return { error: { ...err.extra, code: err.code, message: err.message } };
 }
 
+/** What callers see for any error that is not an ApiError: nothing about the hub's internals. */
+export const INTERNAL_ERROR_BODY = {
+  error: { code: "internal_error", message: "Unexpected server error. Retry; if it persists, check the Worker logs." },
+};
+
+// Hub tokens and bearer values, wherever they appear in an error's text. Linear: one pass, no nested quantifiers.
+const TOKEN_RE = /\bvg[air]_[A-Za-z0-9_-]+/g;
+const BEARER_RE = /\b(Bearer\s+)\S+/gi;
+
+/** Removes hub tokens, bearer values and the given secret values from text bound for the logs. */
+export function scrubSecrets(text: string, secrets: (string | undefined)[] = []): string {
+  let out = text.replace(TOKEN_RE, "[token]").replace(BEARER_RE, "$1[token]");
+  for (const s of secrets) if (s && s.length >= 8) out = out.split(s).join("[secret]");
+  return out;
+}
+
+/** Logs an unexpected error (name, message, stack) with secrets scrubbed. */
+export function logError(tag: string, err: unknown, secrets: (string | undefined)[] = []): void {
+  const e = err instanceof Error ? err : new Error(String(err));
+  console.error(tag, scrubSecrets(`${e.name}: ${e.message}`, secrets), scrubSecrets(e.stack ?? "", secrets));
+}
+
 export function handleError(err: Error, c: Context<AppEnv>): Response {
   if (err instanceof ApiError) {
     return c.json(errorBody(err), err.status as ContentfulStatusCode, err.headers);
   }
-  console.error("internal_error", err);
-  return c.json(
-    { error: { code: "internal_error", message: "Unexpected server error. Retry; if it persists, check the Worker logs." } },
-    500,
-  );
+  logError("internal_error", err, [c.env?.AGENT_TOKEN, c.env?.AGENT_READ_TOKEN]);
+  return c.json(INTERNAL_ERROR_BODY, 500);
 }
 
 export function handleNotFound(c: Context<AppEnv>): Response {

@@ -16,12 +16,12 @@ Integrating a project is one message to your coding agent:
 ```bash
 npm i
 cp .dev.vars.example .dev.vars
-npm run gen-token                # prints a vga_... agent token: paste it as AGENT_TOKEN in .dev.vars
+npm run gen-token                # writes new vga_ (admin) and vgr_ (read-only) tokens to ~/.config/vigia/*.new (mode 600) and prints how to add them to .dev.vars; it never prints the values
 npm run db:migrate:local
 npm run dev                      # http://localhost:8787
 ```
 
-The agent token must be at least 24 characters and **must not start with `vgi_`** (that prefix is reserved for project ingest tokens; the hub rejects the agent token if it does, and the wrong token type if you mix them up).
+The agent token must be at least 24 characters and **must not start with `vgi_` or `vgr_`** (`vgi_` is reserved for project ingest tokens, `vgr_` for the optional read-only `AGENT_READ_TOKEN`, which works only for GET routes and the read MCP tools; the hub rejects the wrong token type if you mix them up).
 
 ```bash
 export HUB=http://localhost:8787
@@ -47,7 +47,8 @@ curl -s "$HUB/api/v1/events/groups?project=demo&since=24h" -H "Authorization: Be
 npx wrangler login
 npx wrangler d1 create vigia                          # copy the database_id into wrangler.jsonc
 npx wrangler d1 migrations apply vigia --remote
-npx wrangler secret put AGENT_TOKEN                   # paste a vga_... token (npm run gen-token)
+npx wrangler secret put AGENT_TOKEN < ~/.config/vigia/agent-token.new             # from npm run gen-token
+npx wrangler secret put AGENT_READ_TOKEN < ~/.config/vigia/agent-read-token.new   # optional: read-only agents
 npm run deploy
 ```
 
@@ -109,12 +110,12 @@ Integrar un proyecto es un mensaje a tu agente de código:
 ```bash
 npm i
 cp .dev.vars.example .dev.vars
-npm run gen-token                # imprime un token de agente vga_...: pegalo como AGENT_TOKEN en .dev.vars
+npm run gen-token                # escribe tokens nuevos vga_ (admin) y vgr_ (solo lectura) en ~/.config/vigia/*.new (modo 600) e imprime cómo sumarlos a .dev.vars; nunca imprime los valores
 npm run db:migrate:local
 npm run dev                      # http://localhost:8787
 ```
 
-El token de agente tiene que tener al menos 24 caracteres y **no puede empezar con `vgi_`** (ese prefijo es de los tokens de ingesta de cada proyecto; el hub rechaza el token equivocado con `wrong_token_type`).
+El token de agente tiene que tener al menos 24 caracteres y **no puede empezar con `vgi_` ni `vgr_`** (`vgi_` es de los tokens de ingesta de cada proyecto y `vgr_` del `AGENT_READ_TOKEN` opcional de solo lectura, que sirve solo para rutas GET y las tools MCP de lectura; el hub rechaza el token equivocado).
 
 Los ejemplos con `curl` de arriba (crear proyecto, enviar un evento, listar grupos) funcionan igual contra `http://localhost:8787`.
 
@@ -124,7 +125,8 @@ Los ejemplos con `curl` de arriba (crear proyecto, enviar un evento, listar grup
 npx wrangler login
 npx wrangler d1 create vigia                          # copiá el database_id en wrangler.jsonc
 npx wrangler d1 migrations apply vigia --remote
-npx wrangler secret put AGENT_TOKEN                   # pegá un token vga_... (npm run gen-token)
+npx wrangler secret put AGENT_TOKEN < ~/.config/vigia/agent-token.new             # de npm run gen-token
+npx wrangler secret put AGENT_READ_TOKEN < ~/.config/vigia/agent-read-token.new   # opcional: agentes de solo lectura
 npm run deploy
 ```
 

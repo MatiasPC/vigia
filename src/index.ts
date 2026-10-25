@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import type { AppEnv } from "./env";
 import { createMcpHandler } from "@modelcontextprotocol/server";
-import { requireAgent } from "./http/auth";
+import { requireMcpAgent } from "./http/auth";
 import { buildMcpServer } from "./mcp/server";
 import { handleError, handleNotFound } from "./http/errors";
 import { httpsOnly, refuseBrowserOrigin, securityHeaders } from "./http/security";
@@ -18,9 +18,10 @@ app.use("*", httpsOnly);
 app.route("/", publicRoutes);
 app.route("/api/v1/projects", projectRoutes);
 app.route("/api/v1/events", eventRoutes);
-app.all("/mcp", refuseBrowserOrigin, requireAgent, (c) => {
+app.all("/mcp", refuseBrowserOrigin, requireMcpAgent, (c) => {
   const base = baseUrl(c);
-  return createMcpHandler(() => buildMcpServer(c.env, base), { responseMode: "auto" }).fetch(c.req.raw);
+  const scope = c.get("agentScope");
+  return createMcpHandler(() => buildMcpServer(c.env, base, scope), { responseMode: "auto" }).fetch(c.req.raw);
 });
 app.onError(handleError);
 app.notFound(handleNotFound);

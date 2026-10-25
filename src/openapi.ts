@@ -55,7 +55,7 @@ const ok = (description: string, example?: unknown): Json => ({
 const agent = [{ bearerAuth: [] }];
 const COMMON_ERRORS = {
   "401": errorResponse("Missing or invalid token."),
-  "403": errorResponse("Wrong token type (agent token vs vgi_ ingest token)."),
+  "403": errorResponse("wrong_token_type (agent token vs vgi_ ingest token), or read_only_token (the vgr_ read token on a write)."),
 };
 const VALIDATION = { "422": errorResponse("Invalid field; the message says what to send instead.") };
 const RETRY_AFTER = { "Retry-After": { description: "Seconds to wait before sending again.", schema: { type: "integer" } } };
@@ -79,7 +79,8 @@ export function buildOpenApi(baseUrl: string): Json {
         bearerAuth: {
           type: "http",
           scheme: "bearer",
-          description: "Agent token (vga_...; it must not start with vgi_) for /api/v1/projects/*, GET /api/v1/events*, and /mcp.",
+          description:
+            "Agent token for /api/v1/projects/*, GET /api/v1/events*, and /mcp: AGENT_TOKEN (vga_...; full access) or the optional read-only AGENT_READ_TOKEN (vgr_...; GET routes and the read MCP tools only, 403 read_only_token on writes).",
         },
         ingestAuth: {
           type: "http",
@@ -251,7 +252,7 @@ export function buildOpenApi(baseUrl: string): Json {
         post: {
           summary: "MCP (Model Context Protocol) endpoint, Streamable HTTP, stateless. Not a REST resource: connect an MCP client with the agent token.",
           description:
-            "Tools: get_integration_guide, list_projects, get_project, create_project, create_ingest_token, upsert_components, list_events, get_event, list_event_groups, send_test_event. Register with: claude mcp add --transport http vigia <hub>/mcp --header \"Authorization: Bearer <AGENT_TOKEN>\".",
+            "Tools: get_integration_guide, list_projects, get_project, create_project, create_ingest_token, upsert_components, list_events, get_event, list_event_groups, send_test_event. A session opened with AGENT_READ_TOKEN lists only list_projects, get_project, list_events, list_event_groups, get_event and get_integration_guide. Register with: claude mcp add --transport http vigia <hub>/mcp --header \"Authorization: Bearer <AGENT_TOKEN>\".",
           security: agent,
           requestBody: { required: true, content: { "application/json": { schema: { type: "object", description: "JSON-RPC 2.0 message." } } } },
           responses: { "200": ok("JSON-RPC response (JSON or SSE)."), ...COMMON_ERRORS },

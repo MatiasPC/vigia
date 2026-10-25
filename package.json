@@ -12,7 +12,7 @@
     "typecheck": "npm run embed && wrangler types && tsc --noEmit",
     "deploy": "npm run embed && wrangler deploy",
     "db:migrate:local": "wrangler d1 migrations apply vigia --local",
-    "gen-token": "node -e \"console.log('vga_'+require('crypto').randomBytes(32).toString('base64url'))\""
+    "gen-token": "node scripts/gen-token.mjs"
   },
   "keywords": [],
   "author": "",
