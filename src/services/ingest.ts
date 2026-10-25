@@ -14,6 +14,7 @@ import {
 import type { ProjectRow } from "../env";
 import { ApiError, clip, fromZod } from "../http/errors";
 import { fingerprint } from "../lib/fingerprint";
+import { nameReads } from "../lib/names";
 import { cleanMetadata, cutAndRedact } from "../lib/redact";
 import { severityRank, type Severity } from "../lib/severity";
 import { hourBucket } from "../lib/time";
@@ -47,7 +48,8 @@ interface Prepared {
   hour: string;
 }
 
-function validate(project: ProjectRow, body: unknown): { events: EventInput[]; isBatch: boolean } {
+/** Validates the body; `namesRead` is what name normalization handed the redactor (counted in its budget). */
+function validate(project: ProjectRow, body: unknown): { events: EventInput[]; isBatch: boolean; namesRead: number } {
   const isBatch = Array.isArray(body);
   const list: unknown[] = isBatch ? body : [body];
   if (list.length === 0) {
@@ -58,7 +60,12 @@ function validate(project: ProjectRow, body: unknown): { events: EventInput[]; i
       hint: `Split it into batches of ${MAX_BATCH_EVENTS} or fewer.`,
     });
   }
+  let namesRead = 0;
   const events = list.map((item, i) => {
+    if (item !== null && typeof item === "object") {
+      const raw = item as { service?: unknown; component?: unknown };
+      namesRead += nameReads(raw.service) + nameReads(raw.component);
+    }
     const parsed = EventIn.safeParse(item);
     if (!parsed.success) throw fromZod(parsed.error, isBatch ? `[${i}]` : "");
     if (parsed.data.project !== undefined && parsed.data.project !== project.slug) {
@@ -69,7 +76,7 @@ function validate(project: ProjectRow, body: unknown): { events: EventInput[]; i
     }
     return parsed.data;
   });
-  return { events, isBatch };
+  return { events, isBatch, namesRead };
 }
 
 function clampOccurredAt(value: string | undefined, now: Date): string {
@@ -167,19 +174,19 @@ export async function ingestEvents(
   body: unknown,
   now: Date = new Date(),
 ): Promise<IngestResult> {
-  const { events } = validate(project, body);
+  const { events, namesRead } = validate(project, body);
   const limit = await consumeRateLimit(db, project.id, events.length, now);
   if (!limit.ok) {
     if (limit.firstOverBudget) await storeBudgetAlert(db, project, now);
     throw refusalError(limit);
   }
-  return storeEvents(db, project, events, now);
+  return storeEvents(db, project, fitRedactionBudget(events, namesRead), now);
 }
 
-/** Stores already-validated events (counters, sampled rows, catalog) in one atomic batch. Not rate limited. */
+/** Stores already-validated, budget-fitted events (counters, sampled rows, catalog) in one atomic batch. Not rate limited. */
 async function storeEvents(db: D1Database, project: ProjectRow, events: EventInput[], now: Date): Promise<IngestResult> {
   const nowIso = now.toISOString();
-  const prepared = await Promise.all(fitRedactionBudget(events).map((e) => prepare(project, e, now)));
+  const prepared = await Promise.all(events.map((e) => prepare(project, e, now)));
 
   const groups = new Map<string, Prepared[]>();
   for (const p of prepared) {

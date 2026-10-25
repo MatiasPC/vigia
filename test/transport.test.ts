@@ -19,15 +19,37 @@ async function direct(url: string, init: RequestInit = {}, bindings: Partial<Bin
 beforeEach(resetDb);
 
 describe("https only", () => {
-  it("plain-http GET and HEAD get a 308 to the same https URL", async () => {
+  it("plain-http GET and HEAD without a token get a 308 to the same https URL", async () => {
     for (const method of ["GET", "HEAD"]) {
-      const { res, statements } = await direct("http://vigia.test/api/v1/events/groups?project=adp&since=24h", {
-        method,
-        headers: { authorization: "Bearer vgi_whatever" },
-      });
+      const { res, statements } = await direct("http://vigia.test/api/v1/events/groups?project=adp&since=24h", { method });
       expect(res.status).toBe(308);
       expect(res.headers.get("location")).toBe("https://vigia.test/api/v1/events/groups?project=adp&since=24h");
       expect(statements).toBe(0);
+    }
+  });
+
+  it("a plain-http request carrying a token gets 403 https_required even for GET/HEAD, saying to rotate it", async () => {
+    const tokens = [AGENT_TOKEN, "vgi_" + "k".repeat(43), "vgr_" + "r".repeat(43)];
+    for (const method of ["GET", "HEAD"]) {
+      for (const token of tokens) {
+        const { res, statements } = await direct("http://vigia.test/api/v1/events?project=adp", {
+          method,
+          headers: { authorization: `Bearer ${token}` },
+        });
+        expect(res.status, `${method} ${token.slice(0, 4)}`).toBe(403);
+        expect(res.headers.get("location")).toBeNull();
+        expect(statements).toBe(0);
+        if (method === "GET") {
+          const text = await res.text();
+          expect(text).not.toContain(token);
+          const e = JSON.parse(text).error;
+          expect(e.code).toBe("https_required");
+          expect(e.message).toMatch(/unencrypted/);
+          expect(e.message).toMatch(/rotate/i);
+          expect(e.message).toContain(`${DEPLOYED_URL}`);
+          expect(e.hint).toBeTruthy();
+        }
+      }
     }
   });
 

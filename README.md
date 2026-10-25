@@ -52,7 +52,7 @@ npx wrangler secret put AGENT_READ_TOKEN < ~/.config/vigia/agent-read-token.new 
 npm run deploy
 ```
 
-`PUBLIC_URL` in `wrangler.jsonc` (`vars`) is the URL the hub prints in its guide, `llms.txt`, OpenAPI and MCP texts (never the request's Host); change it if you deploy under another name or a custom domain. The hub only answers https: plain-http `GET`/`HEAD` get a `308` to https, other methods a `403 https_required` (loopback hosts are exempt for `wrangler dev`).
+`PUBLIC_URL` in `wrangler.jsonc` (`vars`) is the URL the hub prints in its guide, `llms.txt`, OpenAPI and MCP texts (never the request's Host); change it if you deploy under another name or a custom domain. The hub only answers https: a tokenless plain-http `GET`/`HEAD` gets a `308` to https; any plain-http request carrying a token, and any other method, gets `403 https_required` (rotate a token sent that way). Loopback hosts are exempt for `wrangler dev`.
 
 ## Connect your agent
 

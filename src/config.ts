@@ -22,9 +22,14 @@ export const CLOCK_FUTURE_TOLERANCE_MS = 5 * 60_000;
 export const CLOCK_PAST_WINDOW_MS = 7 * 86_400_000;
 
 // Input and CPU bounds per request (security audit A-L2, A-L3, A-L9, A-I1).
-// The redactor reads at most this many chars of stored event text per request (message, environment, release,
-// metadata, stack); past it, stacks are cut first, then metadata. See services/redaction-budget.ts.
+// The redactor reads at most this many chars per request, in total: service and component names (during
+// validation), then message, environment, release, metadata and stack. Names, messages, environments and releases
+// are always read (a full batch of the longest ones is 129600 chars); past the cap, stacks are cut first, then
+// metadata. See services/redaction-budget.ts.
 export const MAX_REDACT_CHARS_PER_REQUEST = 131072;
+// Event service/component names are normalized (and masked) from their first this-many raw chars; the result is
+// at most 80 chars. 256 keeps a full batch of the longest names inside the redaction budget.
+export const MAX_RAW_NAME_CHARS = 256;
 // cutAndRedact(text, max) reads max + this many chars, so an email straddling the cut is masked whole
 // (snippets/reporter.ts MAX_EMAIL_CHARS).
 export const REDACT_LOOKAHEAD_CHARS = 320;

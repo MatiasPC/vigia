@@ -2,7 +2,7 @@ import { env, exports } from "cloudflare:workers";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { beforeEach, describe, expect, it } from "vitest";
 import { FAILED_AUTH_LIMIT_PER_MINUTE, FAILED_AUTH_TRACKED_ADDRESSES, MAX_BODY_BYTES, MAX_REFLECTED_CHARS } from "../src/config";
-import { authRetryAfter, noteAuthFailure, trackedAddresses } from "../src/http/throttle";
+import { addressKey, authRetryAfter, noteAuthFailure, trackedAddresses } from "../src/http/throttle";
 import app from "../src/index";
 import { AGENT_TOKEN, READ_TOKEN, api, meteredDb, resetDb } from "./helpers";
 
@@ -152,6 +152,34 @@ describe("failed-auth throttle (per isolate, keyed by cf-connecting-ip)", () => 
     expect(authRetryAfter(ip, t0)).toBe(45);
     expect(authRetryAfter(ip, t0 + 44_000)).toBe(1);
     expect(authRetryAfter(ip, t0 + 45_000)).toBe(0);
+  });
+
+  it("IPv6 addresses share a bucket per /64; IPv4 addresses are keyed one by one", () => {
+    const t = Date.UTC(2026, 9, 25, 14, 0, 0);
+    for (let i = 0; i < FAILED_AUTH_LIMIT_PER_MINUTE; i++) noteAuthFailure(`2001:db8:a:b::${(i + 1).toString(16)}`, t);
+    // Same /64, other spellings: compressed, full, upper case, leading zeros, zone id.
+    for (const ip of ["2001:db8:a:b::ffff", "2001:0db8:000a:000b:1:2:3:4", "2001:DB8:A:B:ffff:ffff:ffff:ffff", "2001:db8:a:b::9%eth0"]) {
+      expect(authRetryAfter(ip, t), ip).toBe(60);
+    }
+    for (const ip of ["2001:db8:a:c::1", "2001:db8:a::1", "2001:db8:b:b::1"]) expect(authRetryAfter(ip, t), ip).toBe(0);
+
+    for (let i = 0; i < FAILED_AUTH_LIMIT_PER_MINUTE; i++) noteAuthFailure("192.0.2.10", t);
+    expect(authRetryAfter("192.0.2.10", t)).toBe(60);
+    expect(authRetryAfter("192.0.2.11", t)).toBe(0);
+    expect(authRetryAfter("::ffff:192.0.2.10", t)).toBe(60); // IPv4-mapped is the IPv4 address
+    expect(authRetryAfter("::ffff:192.0.2.11", t)).toBe(0);
+
+    expect(addressKey("2001:db8:a:b::1")).toBe(addressKey("2001:0db8:a:b:ffff::"));
+    expect(addressKey("2001:db8:a:b::1")).not.toBe(addressKey("2001:db8:a:c::1"));
+    expect(addressKey("::1")).toBe(addressKey("::2"));
+    expect(addressKey("203.0.113.9")).toBe("203.0.113.9");
+  });
+
+  it("over HTTP, a throttled /64 refuses its neighbours too", async () => {
+    const ipA = `2001:db8:${(++n).toString(16)}:1::1`;
+    for (let i = 0; i < FAILED_AUTH_LIMIT_PER_MINUTE; i++) expect((await from(ipA, "wrong-agent-token-0123456789abcdef")).status).toBe(401);
+    expect((await from(ipA.replace(/::1$/, "::beef"), AGENT_TOKEN)).status).toBe(429);
+    expect((await from(ipA.replace(/:1::1$/, ":2::1"), AGENT_TOKEN)).status).toBe(200);
   });
 
   it("memory stays bounded however many addresses fail", () => {

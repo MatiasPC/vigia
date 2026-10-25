@@ -1,3 +1,4 @@
+import { MAX_RAW_NAME_CHARS } from "../config";
 import { maskDigits, maskEmails } from "./redact";
 
 /**
@@ -7,11 +8,9 @@ import { maskDigits, maskEmails } from "./redact";
  * Only event ingestion uses this; catalog inputs stay strict so agents get feedback there.
  */
 // Bounds every regex below: input is cut before any scan, so cost never depends on what the caller sent.
-const MAX_RAW = 512;
-
 export function normalizeEventName(raw: string): string {
   const lowered = raw
-    .slice(0, MAX_RAW)
+    .slice(0, MAX_RAW_NAME_CHARS)
     .trim()
     .toLowerCase()
     .replace(/\[\[\.\.\.([^\][]*)\]\]/g, ":$1")
@@ -28,4 +27,9 @@ export function normalizeEventName(raw: string): string {
   let end = out.length;
   while (end > 0 && out[end - 1] === "-") end--;
   return out.slice(0, end);
+}
+
+/** Chars normalizeEventName hands the redactor for a raw name (an upper bound; 0 for a non-string). */
+export function nameReads(raw: unknown): number {
+  return typeof raw === "string" ? Math.min(raw.length, MAX_RAW_NAME_CHARS) : 0;
 }

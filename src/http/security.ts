@@ -28,19 +28,31 @@ export const securityHeaders: MiddlewareHandler<AppEnv> = async (c, next) => {
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /**
- * Plain-http requests (except to loopback): GET/HEAD are redirected to https; anything else is refused before
- * its body or Authorization header is read, because a token sent over http has already crossed the network.
+ * Plain-http requests (except to loopback): a tokenless GET/HEAD is redirected to https. Anything else, and any
+ * request carrying an Authorization header, is refused before its body is read or its token looked at: a token
+ * sent over http has already crossed the network, and a redirect would only hide that.
  */
 export const httpsOnly: MiddlewareHandler<AppEnv> = async (c, next) => {
   const url = new URL(c.req.url);
   if (url.protocol !== "http:" || LOOPBACK_HOSTS.has(url.hostname)) return next();
   url.protocol = "https:";
-  if (c.req.method === "GET" || c.req.method === "HEAD") return c.redirect(url.toString(), 308);
+  const carriesToken = (c.req.header("authorization") ?? "").trim() !== ""; // presence only: the value is never read
+  if ((c.req.method === "GET" || c.req.method === "HEAD") && !carriesToken) return c.redirect(url.toString(), 308);
   const hub = baseUrl(c).replace(/^http:/, "https:");
+  if (carriesToken) {
+    throw new ApiError(
+      403,
+      "https_required",
+      `This request sent its token over plain http, so the token crossed the network unencrypted: rotate it now. This hub only accepts https: send requests to ${hub}.`,
+      {
+        hint: "Agent tokens: npm run gen-token, then wrangler secret put. Ingest tokens: issue a new one (POST /api/v1/projects/<slug>/tokens) and revoke the old one. Then make VIGIA_URL and the MCP URL start with https://",
+      },
+    );
+  }
   throw new ApiError(
     403,
     "https_required",
-    `This hub only accepts https: send requests to ${hub}. If this request carried a token, rotate that token: it crossed the network in cleartext.`,
+    `This hub only accepts https: send requests to ${hub}.`,
     { hint: "Make VIGIA_URL and the MCP URL start with https://" },
   );
 };

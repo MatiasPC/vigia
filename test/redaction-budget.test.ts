@@ -5,11 +5,13 @@ import {
   MAX_BODY_BYTES,
   MAX_ENVIRONMENT_CHARS,
   MAX_MESSAGE_CHARS,
+  MAX_RAW_NAME_CHARS,
   MAX_REDACT_CHARS_PER_REQUEST,
   MAX_RELEASE_CHARS,
   MAX_STACK_CHARS,
   REDACT_LOOKAHEAD_CHARS,
 } from "../src/config";
+import { normalizeEventName } from "../src/lib/names";
 import { EventIn, type EventInput } from "../src/schemas";
 import { fairShares, fitRedactionBudget } from "../src/services/redaction-budget";
 import { redactEvent } from "../src/services/ingest";
@@ -36,6 +38,23 @@ function scanned(fn: () => void): number {
 }
 const redactorInput = (events: EventInput[]) => scanned(() => fitRedactionBudget(events).forEach(redactEvent));
 
+/** The same count around an async call (an ingest request through the real route). */
+async function scannedAsync(fn: () => Promise<unknown>): Promise<number> {
+  const proto = String.prototype as unknown as { replace: (...args: unknown[]) => string };
+  const original = proto.replace;
+  let total = 0;
+  proto.replace = function (this: string, pattern: unknown, replacement: unknown) {
+    if (pattern instanceof RegExp && pattern.source.includes("@")) total += this.length;
+    return original.call(this, pattern, replacement);
+  };
+  try {
+    await fn();
+  } finally {
+    proto.replace = original;
+  }
+  return total;
+}
+
 // The audit's worst case for the email regex: 63 chars, "@", 255 chars and no TLD, repeated.
 const EVIL = ("a".repeat(63) + "@" + "b".repeat(255) + " ").repeat(60);
 const evil = (n: number) => EVIL.repeat(Math.ceil(n / EVIL.length)).slice(0, n);
@@ -44,10 +63,26 @@ const ev = (extra: Partial<Record<string, unknown>> = {}): EventInput =>
 const bodyBytes = (events: EventInput[]) => new TextEncoder().encode(JSON.stringify(events)).byteLength;
 
 describe("redaction budget per request", () => {
-  it(`a full batch of the longest messages, environments and releases fits on its own (so they are never cut)`, () => {
-    const fixed = MAX_BATCH_EVENTS * (MAX_MESSAGE_CHARS + MAX_ENVIRONMENT_CHARS + MAX_RELEASE_CHARS + 3 * REDACT_LOOKAHEAD_CHARS);
+  it(`a full batch of the longest names, messages, environments and releases fits on its own (so they are never cut)`, () => {
+    const fixed =
+      MAX_BATCH_EVENTS * (2 * MAX_RAW_NAME_CHARS + MAX_MESSAGE_CHARS + MAX_ENVIRONMENT_CHARS + MAX_RELEASE_CHARS + 3 * REDACT_LOOKAHEAD_CHARS);
+    expect(fixed).toBe(129600);
     expect(fixed).toBeLessThan(MAX_REDACT_CHARS_PER_REQUEST);
     expect(MAX_REDACT_CHARS_PER_REQUEST).toBe(131072);
+  });
+
+  it(`names are normalized from their first ${MAX_RAW_NAME_CHARS} chars only`, () => {
+    expect(MAX_RAW_NAME_CHARS).toBe(256);
+    const long = "web-" + "x".repeat(400);
+    expect(normalizeEventName(long)).toBe(normalizeEventName(long.slice(0, MAX_RAW_NAME_CHARS)));
+    expect(scanned(() => normalizeEventName(evil(5000)))).toBeLessThanOrEqual(MAX_RAW_NAME_CHARS);
+  });
+
+  it("chars already read for names come out of the budget", () => {
+    const events = Array.from({ length: 10 }, () => ev({ stack: evil(MAX_STACK_CHARS) }));
+    const withoutNames = fitRedactionBudget(events).reduce((n, e) => n + e.stack!.length, 0);
+    const withNames = fitRedactionBudget(events, 20000).reduce((n, e) => n + e.stack!.length, 0);
+    expect(withoutNames - withNames).toBeGreaterThanOrEqual(19990);
   });
 
   it("a request under the budget is left untouched", () => {
@@ -143,6 +178,32 @@ describe("redaction budget per request", () => {
 
 describe("redaction budget on the ingest route", () => {
   beforeEach(resetDb);
+
+  it("the cap is total: whatever a request holds, the redactor reads at most the budget (names included)", async () => {
+    const shapes: Record<string, unknown[]> = {
+      // The review's shape: longest names and fixed fields, stacks to fill the rest.
+      namesAndFixed: Array.from({ length: MAX_BATCH_EVENTS }, () => ({
+        service: evil(512), component: evil(512), type: "error", message: evil(1344), environment: evil(352), release: evil(384), stack: evil(1200),
+      })),
+      namesAndMetadata: Array.from({ length: MAX_BATCH_EVENTS }, () => ({
+        service: evil(600), component: evil(600), type: "error", message: evil(1344), metadata: { a: evil(620), b: { c: evil(620) } },
+      })),
+      stacks: Array.from({ length: 14 }, () => ({ service: evil(300), component: "home", type: "error", message: evil(1024), stack: evil(MAX_STACK_CHARS) })),
+    };
+    let n = 0;
+    for (const [name, batch] of Object.entries(shapes)) {
+      const created = (await (await api("/api/v1/projects", { method: "POST", token: AGENT_TOKEN, body: { slug: `shape-${++n}`, name } })).json()) as any;
+      const body = JSON.stringify(batch);
+      expect(new TextEncoder().encode(body).byteLength, name).toBeLessThanOrEqual(MAX_BODY_BYTES);
+      let status = 0;
+      const read = await scannedAsync(async () => {
+        status = (await api("/api/v1/events", { method: "POST", token: created.ingest_token.token, rawBody: body, headers: { "content-type": "application/json" } })).status;
+      });
+      expect(status, name).toBe(202);
+      expect(read, name).toBeLessThanOrEqual(MAX_REDACT_CHARS_PER_REQUEST);
+      expect(read, name).toBeGreaterThan(MAX_REDACT_CHARS_PER_REQUEST * 0.9); // the shape really fills the budget
+    }
+  });
 
   it("a batch of 15 events with 16 KB stacks is stored with its stacks cut and its messages whole", async () => {
     const created = (await (await api("/api/v1/projects", { method: "POST", token: AGENT_TOKEN, body: { slug: "adp", name: "ADP" } })).json()) as any;

@@ -10,9 +10,10 @@ import { MAX_VALUE_CHARS } from "../lib/redact";
 import type { EventInput } from "../schemas";
 
 // The redactor's regexes are linear but costly per char on crafted text, so a request may hand it at most
-// MAX_REDACT_CHARS_PER_REQUEST chars of event text (see services/ingest.ts redactEvent). Messages, environments
-// and releases are always read in full (a whole batch of the longest ones fits, see the test); what is left goes
-// to metadata, then to stacks: stacks are cut first. Each share is max-min fair, so small demands are met in full.
+// MAX_REDACT_CHARS_PER_REQUEST chars in total: the service/component names normalized during validation (passed
+// in as `alreadyRead`), then the event text of services/ingest.ts redactEvent. Names, messages, environments and
+// releases are always read in full (a whole batch of the longest ones fits, see the test); what is left goes to
+// metadata, then to stacks: stacks are cut first. Each share is max-min fair, so small demands are met in full.
 
 /** Chars cutAndRedact(text, max) reads: the cut plus the lookahead that keeps a straddling email whole. */
 const reads = (text: string | undefined, max: number) => (text === undefined ? 0 : Math.min(text.length, max + REDACT_LOOKAHEAD_CHARS));
@@ -66,14 +67,17 @@ export function fairShares(demands: readonly number[], total: number): number[] 
 
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 
-/** Returns the events cut so the redactor reads at most MAX_REDACT_CHARS_PER_REQUEST chars; untouched when they fit. */
-export function fitRedactionBudget(events: EventInput[]): EventInput[] {
+/**
+ * Returns the events cut so the redactor reads at most MAX_REDACT_CHARS_PER_REQUEST chars in the request, counting
+ * the `alreadyRead` chars it spent on names during validation; untouched when they fit.
+ */
+export function fitRedactionBudget(events: EventInput[], alreadyRead = 0): EventInput[] {
   const fixed = sum(
     events.map((e) => reads(e.message, MAX_MESSAGE_CHARS) + reads(e.environment, MAX_ENVIRONMENT_CHARS) + reads(e.release, MAX_RELEASE_CHARS)),
   );
   const meta = events.map((e) => metadataCost(e.metadata));
   const stack = events.map((e) => reads(e.stack, MAX_STACK_CHARS));
-  let left = MAX_REDACT_CHARS_PER_REQUEST - fixed;
+  let left = MAX_REDACT_CHARS_PER_REQUEST - alreadyRead - fixed;
   if (sum(meta) + sum(stack) <= left) return events;
 
   const metaShares = fairShares(meta, left);
