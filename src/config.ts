@@ -93,3 +93,9 @@ export const PURGE_MAX_ROWS_WRITTEN_PER_RUN = 20000;
 // Issues: the per-issue sample of the latest event is at most this many UTF-8 bytes, with at most this many stack lines.
 export const ISSUE_SAMPLE_MAX_BYTES = 2048;
 export const ISSUE_SAMPLE_STACK_LINES = 10;
+
+// Outgoing webhooks (services/webhooks.ts).
+export const WEBHOOK_TIMEOUT_MS = 5000;
+export const WEBHOOK_RETRY_DELAY_MS = 2000;
+export const WEBHOOK_DELIVERIES_KEPT = 100;
+export const MAX_WEBHOOKS = 20;

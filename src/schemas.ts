@@ -196,3 +196,16 @@ export const IssuesQuery = z.object({
   limit: limitSchema(100, 20),
 });
 export type IssuesQueryInput = z.infer<typeof IssuesQuery>;
+
+/** Alert types a webhook can subscribe to. `digest` and `notice` are never subscribed to directly (see services/webhooks.ts). */
+export const SUBSCRIBABLE_ALERT_TYPES = ["issue.new", "issue.spike", "monitor.down", "monitor.up", "hub.budget", "test"] as const;
+
+export const WebhookCreate = z.object({
+  url: z.string().min(1, "url is required, e.g. 'https://hooks.example.com/vigia'").max(2000).describe("HTTPS URL that receives the signed POSTs."),
+  events: z
+    .array(z.enum(SUBSCRIBABLE_ALERT_TYPES))
+    .min(1)
+    .describe(`Optional. Alert types to receive; default all of: ${SUBSCRIBABLE_ALERT_TYPES.join(", ")}.`)
+    .optional(),
+  project: z.string().min(1).describe("Optional. Project slug to limit the webhook to; default every project.").optional(),
+});

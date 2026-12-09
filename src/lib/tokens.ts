@@ -8,7 +8,7 @@ function randomHex(byteCount: number): string {
   return toHex(crypto.getRandomValues(new Uint8Array(byteCount)));
 }
 
-export function newId(prefix: "prj" | "tok" | "cmp" | "evt" | "iss"): string {
+export function newId(prefix: "prj" | "tok" | "cmp" | "evt" | "iss" | "whk" | "msg"): string {
   return `${prefix}_${randomHex(16)}`;
 }
 

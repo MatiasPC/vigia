@@ -11,6 +11,8 @@ afterEach(() => vi.restoreAllMocks());
 const ALL_TOOLS = [
   "create_ingest_token",
   "create_project",
+  "create_webhook",
+  "delete_webhook",
   "get_event",
   "get_integration_guide",
   "get_issue",
@@ -19,7 +21,9 @@ const ALL_TOOLS = [
   "list_events",
   "list_issues",
   "list_projects",
+  "list_webhooks",
   "send_test_event",
+  "test_webhook",
   "upsert_components",
 ];
 const READ_TOOL_NAMES = ["get_event", "get_integration_guide", "get_issue", "get_project", "list_event_groups", "list_events", "list_issues", "list_projects"];

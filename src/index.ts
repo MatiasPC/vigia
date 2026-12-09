@@ -9,6 +9,7 @@ import { httpsOnly, refuseBrowserOrigin, securityHeaders } from "./http/security
 import { eventRoutes } from "./routes/events";
 import { issueRoutes } from "./routes/issues";
 import { projectRoutes } from "./routes/projects";
+import { webhookRoutes } from "./routes/webhooks";
 import { baseUrl, publicRoutes } from "./routes/public";
 import { purgeExpired } from "./services/retention";
 
@@ -22,6 +23,7 @@ app.route("/", publicRoutes);
 app.route("/api/v1/projects", projectRoutes);
 app.route("/api/v1/events", eventRoutes);
 app.route("/api/v1/issues", issueRoutes);
+app.route("/api/v1/webhooks", webhookRoutes);
 app.all("/mcp", refuseBrowserOrigin, requireMcpAgent, (c) => {
   const base = baseUrl(c);
   const scope = c.get("agentScope");

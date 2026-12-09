@@ -4,12 +4,13 @@ import type { Bindings } from "../env";
 import { ApiError, errorBody } from "../http/errors";
 import { withNotice } from "../lib/notice";
 import { renderGuide } from "../routes/public";
-import { ComponentsUpsert, EventsQuery, GroupsQuery, IssuesQuery, ProjectCreate, TokenCreate } from "../schemas";
+import { ComponentsUpsert, EventsQuery, GroupsQuery, IssuesQuery, ProjectCreate, TokenCreate, WebhookCreate } from "../schemas";
 import { upsertComponents } from "../services/components";
 import { getEvent, listEvents, sendTestEvent } from "../services/events";
 import { listGroups } from "../services/groups";
 import { hubDailyEvents } from "../services/hub-budget";
 import { getIssue, listIssues } from "../services/issues";
+import { createWebhook, deleteWebhook, getWebhookRow, listWebhooks, sendTestDelivery } from "../services/webhooks";
 import { createProject, createToken, getProject, listProjects, requireProjectRow } from "../services/projects";
 
 const text = (body: string, isError = false): CallToolResult => ({
@@ -174,5 +175,52 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
     },
     ({ slug }) =>
       run(async () => sendTestEvent(db, await requireProjectRow(db, slug), { hubBudget: hubDailyEvents(env) })),
+  );
+  const webhookId = z.string().min(1).describe("Webhook id from list_webhooks, e.g. 'whk_...'");
+
+  server.registerTool(
+    "create_webhook",
+    {
+      description:
+        "Creates a webhook that receives signed alert POSTs (Standard Webhooks: webhook-id, webhook-timestamp, webhook-signature headers). Returns the signing secret (whsec_...), shown only once. Required: url (https). Optional: events (default all), project slug (default every project). Example: url 'https://hooks.example.com/vigia'.",
+      inputSchema: WebhookCreate,
+    },
+    (input) => run(() => createWebhook(db, input)),
+  );
+
+  server.registerTool(
+    "list_webhooks",
+    {
+      description: "Lists webhooks (never their secrets) with the outcome of the latest delivery of each.",
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true },
+    },
+    () => run(async () => ({ webhooks: await listWebhooks(db) })),
+  );
+
+  server.registerTool(
+    "delete_webhook",
+    {
+      description: "Deletes a webhook and its delivery log. Example: id 'whk_...'.",
+      inputSchema: z.object({ id: webhookId }),
+    },
+    ({ id }) =>
+      run(async () => {
+        await deleteWebhook(db, id);
+        return { deleted: true, id };
+      }),
+  );
+
+  server.registerTool(
+    "test_webhook",
+    {
+      description: "Sends a signed test alert to a webhook now and returns {status, http_status}. Example: id 'whk_...'.",
+      inputSchema: z.object({ id: webhookId }),
+    },
+    ({ id }) =>
+      run(async () => {
+        const { status, http_status } = await sendTestDelivery(db, await getWebhookRow(db, id));
+        return { status, http_status };
+      }),
   );
 }

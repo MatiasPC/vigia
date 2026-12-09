@@ -24,7 +24,7 @@ export function api(path: string, init: ApiInit = {}): Promise<Response> {
   return exports.default.fetch(new Request(`${ORIGIN}${path}`, { method: init.method ?? "GET", headers, body }));
 }
 
-const TABLES_CHILDREN_FIRST = ["hub_usage", "issues", "rate_limits", "event_counters", "events", "components", "ingest_tokens", "projects"];
+const TABLES_CHILDREN_FIRST = ["webhook_deliveries", "webhooks", "alert_counters", "hub_usage", "issues", "rate_limits", "event_counters", "events", "components", "ingest_tokens", "projects"];
 
 /** Storage is not reset between tests; call from beforeEach. */
 export async function resetDb(): Promise<void> {
