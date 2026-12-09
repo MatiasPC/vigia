@@ -139,6 +139,18 @@ export async function getEvent(db: D1Database, id: string): Promise<EventFull> {
   return toFull(row);
 }
 
+/** The newest stored event of a fingerprint (same pick as listGroups' sample), or null once its events are purged. */
+export async function latestEventByFingerprint(db: D1Database, fingerprint: string): Promise<EventFull | null> {
+  const row = await db
+    .prepare(
+      `SELECT ${COLUMNS} FROM events e JOIN projects p ON p.id = e.project_id
+       WHERE e.fingerprint = ? ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1`,
+    )
+    .bind(fingerprint)
+    .first<EventRow>();
+  return row ? toFull(row) : null;
+}
+
 export async function sendTestEvent(
   db: D1Database,
   project: ProjectRow,

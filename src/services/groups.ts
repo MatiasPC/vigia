@@ -58,7 +58,7 @@ interface GroupRow {
   ngroups: number;
 }
 
-function parsePaths(raw: string | null): string[] {
+export function parsePaths(raw: string | null): string[] {
   try {
     const v: unknown = raw === null ? [] : JSON.parse(raw);
     return Array.isArray(v) ? v.filter((p): p is string => typeof p === "string") : [];

@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
+import { ISSUE_NEXT_STEPS } from "../src/services/issues";
 import { AGENT_TOKEN, READ_TOKEN, api, resetDb } from "./helpers";
 
 const agent = (path: string, method = "GET", body?: unknown) => api(path, { method, token: AGENT_TOKEN, body });
@@ -102,5 +103,69 @@ describe("GET /api/v1/issues", () => {
     const nf = await agent("/api/v1/issues?project=nope");
     expect(nf.status).toBe(404);
     expect(JSON.stringify(await json(nf))).toContain("project_not_found");
+  });
+});
+
+describe("GET /api/v1/issues/:id", () => {
+  let tok: string;
+  beforeEach(async () => {
+    await resetDb();
+    tok = await mkProject();
+  });
+  const idOf = async (title = "boom") => (await sql("SELECT 1"), (await env.DB.prepare("SELECT id FROM issues WHERE title = ?").bind(title).first<{ id: string }>())!.id);
+
+  it("returns the context pack of an issue", async () => {
+    await agent("/api/v1/projects/adp/components", "PUT", {
+      components: [{ service: "bot", component: "whatsapp-send", description: "Sends WhatsApp", paths: ["lib/bot.ts"] }],
+    });
+    const seeded = await seed(tok, [
+      { ...base, occurred_at: ago(2) },
+      { ...base, occurred_at: ago(1), stack: "Error: boom\n    at send (lib/bot.ts:1:1)" },
+    ]);
+    const r = await json(await agent(`/api/v1/issues/${await idOf()}`));
+    expect(Object.keys(r)[0]).toBe("notice");
+    expect(r.issue.id).toMatch(/^iss_/);
+    expect(r.component).toMatchObject({ description: "Sends WhatsApp", paths: ["lib/bot.ts"], documented: true });
+    expect(r.last_event.id).toBe(seeded.ids[1]);
+    expect(r.last_event.stack).toContain("lib/bot.ts");
+    expect(r.sample).toBeNull();
+    expect(r.trend).toHaveLength(14);
+    const today = new Date().toISOString().slice(0, 10);
+    const counts = r.trend.map((t: any) => t.count);
+    expect(r.trend[13].day).toBe(today);
+    expect(counts.reduce((a: number, b: number) => a + b, 0)).toBe(2);
+    expect(r.next_steps).toBe(ISSUE_NEXT_STEPS);
+  });
+
+  it("falls back to the sample once events are purged", async () => {
+    const seeded = await seed(tok, [{ ...base, occurred_at: ago(2) }, { ...base, occurred_at: ago(1) }]);
+    await sql("DELETE FROM events");
+    const r = await json(await agent(`/api/v1/issues/${await idOf()}`));
+    expect(r.last_event).toBeNull();
+    expect(r.sample.last_event_id).toBe(seeded.ids[1]);
+  });
+
+  it("lists the project's uptime issues as monitors", async () => {
+    await seed(tok, [
+      { ...base, message: "main" },
+      { ...base, service: "uptime", component: "api", message: "down" },
+      { ...base, service: "uptime", component: "web", message: "was down" },
+    ]);
+    const resolvedAt = ago(1);
+    await sql("UPDATE issues SET status = 'resolved', resolved_at = ? WHERE title = 'was down'", resolvedAt);
+    const r = await json(await agent(`/api/v1/issues/${await idOf("main")}`));
+    const open = await env.DB.prepare("SELECT COALESCE(regressed_at, first_seen) AS s FROM issues WHERE title = 'down'").first<{ s: string }>();
+    expect(r.monitors.map((m: any) => [m.component, m.status, m.since])).toEqual([
+      ["api", "open", open!.s],
+      ["web", "resolved", resolvedAt],
+    ]);
+  });
+
+  it("404s an unknown id", async () => {
+    const res = await agent("/api/v1/issues/iss_nope");
+    expect(res.status).toBe(404);
+    const b = await json(res);
+    expect(b.error.code).toBe("issue_not_found");
+    expect(b.error.hint).toContain("GET /api/v1/issues");
   });
 });

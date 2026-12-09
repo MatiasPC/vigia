@@ -1,7 +1,11 @@
+import { ApiError, clip } from "../http/errors";
 import { normalizeEventName } from "../lib/names";
 import { severityFromRank, type Severity } from "../lib/severity";
 import { hourBucket, parseWindow } from "../lib/time";
 import type { IssuesQueryInput } from "../schemas";
+import { latestEventByFingerprint, type EventFull } from "./events";
+import { parsePaths } from "./groups";
+import type { IssueSample } from "./issue-upsert";
 import { requireProjectRow } from "./projects";
 
 const DEFAULT_LIMIT = 20;
@@ -160,4 +164,152 @@ export async function listIssues(db: D1Database, q: IssuesQueryInput, now: Date 
 
   const total = results[0]?.total ?? 0;
   return { window, total, truncated: total > limit, issues };
+}
+
+export const ISSUE_NEXT_STEPS =
+  "One issue groups every event with the same fingerprint. To investigate: read last_event (or sample, once events are purged after 14 days), open component.paths in the repo, and list more occurrences with GET /api/v1/events?fingerprint=<fingerprint> (MCP: list_events). Claiming, notes and resolving are not available yet: report what you find to the human.";
+
+const TREND_DAYS = 14;
+const DAY_MS = 86_400_000;
+
+export interface IssueFull extends Omit<IssueSummary, "count_in_window" | "count_prev_window" | "is_new" | "is_regression"> {
+  regressed_at: string | null;
+  resolved_at: string | null;
+  resolved_by: string | null;
+  resolution: string | null;
+  resolved_release: string | null;
+  ignored_reason: string | null;
+  ignored_until: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface IssueMonitor {
+  id: string;
+  component: string;
+  status: string;
+  since: string | null;
+  last_seen: string;
+}
+
+export interface IssueContext {
+  issue: IssueFull;
+  component: { description: string | null; paths: string[]; documented: boolean } | null;
+  last_event: EventFull | null;
+  sample: IssueSample | null;
+  trend: { day: string; count: number }[];
+  monitors: IssueMonitor[];
+  next_steps: string;
+}
+
+interface IssueFullRow extends Omit<IssueRow, "count_in_window" | "count_prev_window" | "total" | "created_at"> {
+  project_id: string;
+  resolved_at: string | null;
+  resolved_by: string | null;
+  resolution: string | null;
+  resolved_release: string | null;
+  ignored_reason: string | null;
+  ignored_until: string | null;
+  created_at: string;
+  updated_at: string;
+  sample: string | null;
+}
+
+function parseSample(raw: string | null): IssueSample | null {
+  if (raw === null) return null;
+  try {
+    const v: unknown = JSON.parse(raw);
+    if (v && typeof v === "object" && !Array.isArray(v)) return v as IssueSample;
+  } catch {
+    // corrupt value: treat as absent
+  }
+  return null;
+}
+
+export async function getIssue(db: D1Database, id: string, now: Date = new Date()): Promise<IssueContext> {
+  const row = await db
+    .prepare(
+      `SELECT i.*, p.slug AS project FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = ?`,
+    )
+    .bind(id)
+    .first<IssueFullRow>();
+  if (!row) {
+    throw new ApiError(404, "issue_not_found", `No issue with id '${clip(id)}'.`, {
+      hint: "Ids come from GET /api/v1/issues (MCP: list_issues)",
+    });
+  }
+
+  const todayMs = Date.parse(`${now.toISOString().slice(0, 10)}T00:00:00.000Z`);
+  const days = Array.from({ length: TREND_DAYS }, (_, k) => new Date(todayMs - (TREND_DAYS - 1 - k) * DAY_MS).toISOString().slice(0, 10));
+
+  const [lastEvent, comp, counters, mons] = await Promise.all([
+    latestEventByFingerprint(db, row.fingerprint),
+    db
+      .prepare("SELECT description, paths, documented FROM components WHERE project_id = ? AND service = ? AND component = ?")
+      .bind(row.project_id, row.service, row.component)
+      .first<{ description: string | null; paths: string | null; documented: number }>(),
+    db
+      .prepare(
+        `SELECT substr(hour, 1, 10) AS day, SUM(count) AS count FROM event_counters
+         WHERE project_id = ? AND fingerprint = ? AND hour >= ? GROUP BY day`,
+      )
+      .bind(row.project_id, row.fingerprint, days[0]!)
+      .all<{ day: string; count: number }>(),
+    db
+      .prepare(
+        `SELECT id, component, status, last_seen, regressed_at, first_seen, resolved_at FROM issues
+         WHERE project_id = ? AND service = 'uptime' ORDER BY component, id`,
+      )
+      .bind(row.project_id)
+      .all<{ id: string; component: string; status: string; last_seen: string; regressed_at: string | null; first_seen: string; resolved_at: string | null }>(),
+  ]);
+
+  const byDay = new Map(counters.results.map((r) => [r.day, r.count]));
+  const issue: IssueFull = {
+    id: row.id,
+    project: row.project,
+    fingerprint: row.fingerprint,
+    title: row.title,
+    status: row.status,
+    severity: severityFromRank(row.severity_rank),
+    service: row.service,
+    component: row.component,
+    environment: row.environment,
+    source: row.source === "browser" ? "browser" : "server",
+    event_count: row.event_count,
+    first_seen: row.first_seen,
+    last_seen: row.last_seen,
+    first_release: row.first_release,
+    last_release: row.last_release,
+    regression_count: row.regression_count,
+    claim:
+      row.claimed_by !== null && row.claim_expires_at !== null && row.claim_expires_at > now.toISOString()
+        ? { agent: row.claimed_by, expires_at: row.claim_expires_at }
+        : null,
+    regressed_at: row.regressed_at,
+    resolved_at: row.resolved_at,
+    resolved_by: row.resolved_by,
+    resolution: row.resolution,
+    resolved_release: row.resolved_release,
+    ignored_reason: row.ignored_reason,
+    ignored_until: row.ignored_until,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+
+  return {
+    issue,
+    component: comp ? { description: comp.description, paths: parsePaths(comp.paths), documented: comp.documented === 1 } : null,
+    last_event: lastEvent,
+    sample: lastEvent === null ? parseSample(row.sample) : null,
+    trend: days.map((day) => ({ day, count: byDay.get(day) ?? 0 })),
+    monitors: mons.results.map((m) => ({
+      id: m.id,
+      component: m.component,
+      status: m.status,
+      since: m.status === "open" ? (m.regressed_at ?? m.first_seen) : m.status === "resolved" ? m.resolved_at : null,
+      last_seen: m.last_seen,
+    })),
+    next_steps: ISSUE_NEXT_STEPS,
+  };
 }
