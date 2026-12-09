@@ -50,6 +50,10 @@ export const BROWSER_RATE_LIMIT_PER_MINUTE = 20;
 export const BROWSER_DAILY_BUDGET = 300;
 // Their message is stored clipped to this many chars, on one line; their stack is dropped.
 export const BROWSER_MAX_MESSAGE_CHARS = 300;
+// New browser issues a project may open per UTC day; the rest land in one overflow issue (services/browser-overflow.ts).
+export const BROWSER_NEW_ISSUES_PER_DAY = 30;
+// The hub's own service name (budget alerts, test events, the browser overflow issue).
+export const RESERVED_SERVICE = "vigia";
 
 // Storage bound and retention (security audit A-M2), so one token cannot fill D1 (500 MB on the free plan).
 // A daily Cron Trigger (wrangler.jsonc, 03:17 UTC) deletes event rows, counter rows and rate-limit rows older than

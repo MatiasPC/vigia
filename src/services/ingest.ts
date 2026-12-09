@@ -14,6 +14,7 @@ import {
   MAX_STORED_PER_FINGERPRINT_HOUR,
   RATE_LIMIT_PER_MINUTE,
   REDACT_LOOKAHEAD_CHARS,
+  RESERVED_SERVICE,
   STORED_BYTES_PER_PROJECT_PER_DAY,
 } from "../config";
 import type { ProjectRow } from "../env";
@@ -28,6 +29,7 @@ import { newId, shortRef } from "../lib/tokens";
 import { EventIn, type EventInput } from "../schemas";
 import { BROWSER_ORIGIN, isBrowserEvent, reduceBrowserEvent } from "./browser-events";
 import { ensureComponentStmts } from "./components";
+import { capBrowserIssues } from "./browser-overflow";
 import { issueUpsertStmts } from "./issue-upsert";
 import { consumeRateLimit, dayRowKey, type LimitKind, type RateLimitDecision } from "./ratelimit";
 import { fitRedactionBudget } from "./redaction-budget";
@@ -59,7 +61,7 @@ interface Prepared {
 }
 
 /** The hub's own service name (budget alerts, test events); an event from an app that claims it is renamed. */
-export const RESERVED_SERVICE = "vigia";
+export { RESERVED_SERVICE };
 const RENAMED_SERVICE = "client-vigia";
 
 /**
@@ -279,6 +281,7 @@ async function storeEvents(
   const nowIso = now.toISOString();
   const dayKey = dayRowKey(now);
   const prepared = await Promise.all(events.map((e, i) => prepare(project, e, browser[i] ?? false, now)));
+  await capBrowserIssues(db, project.id, prepared, now);
 
   const groups = new Map<string, Prepared[]>();
   for (const p of prepared) {

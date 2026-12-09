@@ -165,3 +165,82 @@ describe("issues from ingest", () => {
     });
   });
 });
+
+describe("browser issue cap", () => {
+  let tok: string;
+  let projectId: string;
+  const words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet"];
+  const browserEvent = (word: string) => ({
+    service: "web",
+    component: "ui",
+    type: "error",
+    message: `bad thing ${word}`,
+    metadata: { origin: "client-error" },
+  });
+  const dayStart = () => `${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`;
+  // Seeds browser issues by SQL (the per-minute browser rate limit makes 30 real ones impractical).
+  async function padBrowserIssues(count: number, createdAt: string, prefix = "pad") {
+    for (let i = 0; i < count; i++) {
+      await env.DB.prepare(
+        `INSERT INTO issues (id, project_id, fingerprint, service, component, type, title, severity_rank, source,
+           first_seen, last_seen, event_count, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 'web', 'ui', 'error', 'pad', 3, 'browser', ?4, ?4, 1, ?4, ?4)`,
+      )
+        .bind(`iss_${prefix}${i}`, projectId, `${prefix}-fp-${i}`, createdAt)
+        .run();
+    }
+  }
+  const browserIssues = async () =>
+    (await env.DB.prepare("SELECT * FROM issues WHERE source='browser' AND component != 'browser-overflow'").all<any>()).results;
+  const overflowIssues = async () =>
+    (await env.DB.prepare("SELECT * FROM issues WHERE component='browser-overflow'").all<any>()).results;
+
+  beforeEach(async () => {
+    await resetDb();
+    tok = await mkProject();
+    projectId = (await env.DB.prepare("SELECT id FROM projects").first<{ id: string }>())!.id;
+  });
+
+  it("caps new browser issues per project and day, then overflows into one issue", async () => {
+    await padBrowserIssues(25, new Date().toISOString());
+    await seed(tok, words.map(browserEvent));
+    expect(await browserIssues()).toHaveLength(30);
+    const overflow = await overflowIssues();
+    expect(overflow).toHaveLength(1);
+    expect(overflow[0]).toMatchObject({
+      title: "Desborde de errores del navegador",
+      event_count: 5,
+      service: "vigia",
+      source: "browser",
+    });
+    const stored = await env.DB.prepare("SELECT COUNT(*) AS n FROM events WHERE fingerprint=?").bind(overflow[0].fingerprint).first<{ n: number }>();
+    expect(stored!.n).toBe(5);
+    const counted = await env.DB.prepare("SELECT SUM(count) AS n FROM event_counters WHERE fingerprint=?").bind(overflow[0].fingerprint).first<{ n: number }>();
+    expect(counted!.n).toBe(5);
+  });
+
+  it("an already known browser fingerprint keeps counting past the cap", async () => {
+    await seed(tok, [browserEvent("alpha")]);
+    await padBrowserIssues(29, new Date().toISOString());
+    await seed(tok, [browserEvent("alpha")]);
+    expect(await overflowIssues()).toHaveLength(0);
+    const row = (await env.DB.prepare("SELECT * FROM issues WHERE title='bad thing alpha'").first<any>())!;
+    expect(row.event_count).toBe(2);
+  });
+
+  it("server events ignore the browser cap", async () => {
+    await padBrowserIssues(30, new Date().toISOString());
+    await seed(tok, [{ ...base, message: "brand new server problem" }]);
+    const row = await env.DB.prepare("SELECT * FROM issues WHERE title='brand new server problem'").first<any>();
+    expect(row).toMatchObject({ source: "server", event_count: 1 });
+    expect(await overflowIssues()).toHaveLength(0);
+  });
+
+  it("yesterday's browser issues do not count", async () => {
+    const yesterday = new Date(new Date(dayStart()).getTime() - 3_600_000).toISOString();
+    await padBrowserIssues(30, yesterday);
+    await seed(tok, [browserEvent("alpha")]);
+    expect(await overflowIssues()).toHaveLength(0);
+    expect(await env.DB.prepare("SELECT 1 FROM issues WHERE title='bad thing alpha'").first()).not.toBeNull();
+  });
+});

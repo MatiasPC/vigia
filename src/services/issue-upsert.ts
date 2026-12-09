@@ -1,7 +1,8 @@
-import { ISSUE_SAMPLE_MAX_BYTES, ISSUE_SAMPLE_STACK_LINES } from "../config";
+import { ISSUE_SAMPLE_MAX_BYTES, ISSUE_SAMPLE_STACK_LINES, RESERVED_SERVICE } from "../config";
 import { normalizeMessage } from "../lib/fingerprint";
 import { severityRank, type Severity } from "../lib/severity";
 import { newId } from "../lib/tokens";
+import { BROWSER_OVERFLOW_COMPONENT, BROWSER_OVERFLOW_TITLE } from "./browser-overflow";
 
 export interface IssueSample {
   last_event_id: string;
@@ -95,6 +96,7 @@ export function issueUpsertStmts(db: D1Database, projectId: string, events: Issu
     const oldest = byTime[0]!;
     const latest = byTime[byTime.length - 1]!;
     const withRelease = byTime.filter((e) => e.release !== null);
+    const overflow = first.overflow; // a group is one fingerprint, so all or none of its events overflowed
     return db
       .prepare(
         `INSERT INTO issues (id, project_id, fingerprint, environment, service, component, type, title, severity_rank, source,
@@ -123,10 +125,10 @@ export function issueUpsertStmts(db: D1Database, projectId: string, events: Issu
         projectId,
         fp,
         first.environment,
-        first.service,
-        first.component,
+        overflow ? RESERVED_SERVICE : first.service,
+        overflow ? BROWSER_OVERFLOW_COMPONENT : first.component,
         first.type,
-        normalizeMessage(latest.message),
+        overflow ? BROWSER_OVERFLOW_TITLE : normalizeMessage(latest.message),
         Math.max(...g.map((e) => severityRank(e.severity))),
         first.browser ? "browser" : "server",
         oldest.occurredAt,
