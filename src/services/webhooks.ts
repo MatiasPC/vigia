@@ -214,7 +214,7 @@ export async function deliver(
 ): Promise<DeliveryResult> {
   const msgId = newId("msg");
   const timestamp = Math.floor(opts.now.getTime() / 1000);
-  const body = JSON.stringify({ type, timestamp: opts.now.toISOString(), data: payload });
+  const body = JSON.stringify(payload);
   const init: RequestInit = {
     method: "POST",
     redirect: "manual",
@@ -255,5 +255,5 @@ export async function deliver(
 
 /** Sends the `test` alert to one webhook with the global fetch (the REST and MCP test endpoints). */
 export function sendTestDelivery(db: D1Database, hook: WebhookRow, now: Date = new Date()): Promise<DeliveryResult> {
-  return deliver(db, hook, "test", { message: "Test delivery from Vigía." }, { fetch: (...a) => fetch(...a), now, budget: { remaining: 2 } });
+  return deliver(db, hook, "test", { type: "test", timestamp: now.toISOString(), message: "Test delivery from Vigía." }, { fetch: (...a) => fetch(...a), now, budget: { remaining: 2 } });
 }

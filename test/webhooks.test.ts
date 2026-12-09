@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_WEBHOOKS, WEBHOOK_DELIVERIES_KEPT } from "../src/config";
 import { signStandardWebhook } from "../src/lib/standard-webhooks";
 import { deliver, getWebhookRow, type FetchBudget, type WebhookRow } from "../src/services/webhooks";
@@ -82,7 +82,7 @@ describe("webhooks", () => {
     expect(h["content-type"]).toBe("application/json");
     expect(h["webhook-id"]).toMatch(/^msg_/);
     expect(h["webhook-signature"]).toBe(await signStandardWebhook(hook.secret, h["webhook-id"], Number(h["webhook-timestamp"]), init.body as string));
-    expect(JSON.parse(init.body as string)).toMatchObject({ type: "test", data: { message: "hi" } });
+    expect(JSON.parse(init.body as string)).toEqual({ message: "hi" });
     const row = await env.DB.prepare("SELECT * FROM webhook_deliveries").first<any>();
     expect(row).toMatchObject({ id: h["webhook-id"], webhook_id: hook.id, type: "test", status: "delivered", http_status: 200, attempts: 1 });
     const list = (await (await agent("/api/v1/webhooks")).json()) as any;
@@ -91,7 +91,10 @@ describe("webhooks", () => {
     expect(dl.deliveries).toHaveLength(1);
   });
 
-  it("POST /:id/test reports failed against an unreachable host without throwing", async () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("POST /:id/test reports failed when the fetch fails, without throwing", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("fetch failed"));
     const b = (await (await create("https://receiver.invalid/")).json()) as any;
     const r = await agent(`/api/v1/webhooks/${b.webhook.id}/test`, "POST");
     expect(r.status).toBe(200);
