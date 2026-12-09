@@ -71,6 +71,16 @@ export function buildSample(e: IssueEvent): string {
   return json;
 }
 
+/**
+ * A resolved issue regresses when some event of the batch happened after the resolution and does not come from the
+ * release that was current when it was resolved (a null release never counts as "the same release").
+ * ?17 = now, ?18 = JSON [[occurredAt, release|null], ...] of the group's events.
+ */
+const REGRESSES = `(?17 > issues.resolved_at AND EXISTS (
+  SELECT 1 FROM json_each(?18) j
+  WHERE json_extract(j.value,'$[0]') > issues.resolved_at
+    AND NOT (json_extract(j.value,'$[1]') IS NOT NULL AND json_extract(j.value,'$[1]') = issues.last_release)))`;
+
 /** One upsert per fingerprint (in order of first appearance); counts every accepted event, stored or not. */
 export function issueUpsertStmts(db: D1Database, projectId: string, events: IssueEvent[], nowIso: string): D1PreparedStatement[] {
   const groups = new Map<string, IssueEvent[]>();
@@ -100,6 +110,12 @@ export function issueUpsertStmts(db: D1Database, projectId: string, events: Issu
            first_seen = MIN(first_seen, excluded.first_seen),
            last_seen = MAX(last_seen, excluded.last_seen),
            event_count = event_count + excluded.event_count,
+           status = CASE
+             WHEN status = 'resolved' AND ${REGRESSES} THEN 'open'
+             WHEN status = 'ignored' AND ignored_until IS NOT NULL AND ignored_until <= ?17 THEN 'open'
+             ELSE status END,
+           regressed_at = CASE WHEN status = 'resolved' AND ${REGRESSES} THEN ?17 ELSE regressed_at END,
+           regression_count = regression_count + CASE WHEN status = 'resolved' AND ${REGRESSES} THEN 1 ELSE 0 END,
            updated_at = ?17`,
       )
       .bind(
@@ -120,6 +136,7 @@ export function issueUpsertStmts(db: D1Database, projectId: string, events: Issu
         g.length,
         buildSample(latest),
         nowIso,
+        JSON.stringify(g.map((e) => [e.occurredAt, e.release])),
       );
   });
 }

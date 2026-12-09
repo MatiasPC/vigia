@@ -94,4 +94,74 @@ describe("issues from ingest", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ service: "vigia", component: "connection-test" });
   });
+
+  describe("lifecycle at ingest", () => {
+    const fpOf = async () => (await issues())[0].fingerprint as string;
+    const resolve = (fp: string, o: { at: string; lastRelease: string | null; lastSeen?: string }) =>
+      env.DB.prepare(
+        "UPDATE issues SET status='resolved', resolved_at=?, resolved_by='test', last_release=?, last_seen=COALESCE(?, last_seen) WHERE fingerprint=?",
+      )
+        .bind(o.at, o.lastRelease, o.lastSeen ?? null, fp)
+        .run();
+
+    it("reopens a resolved issue when it fails again", async () => {
+      const started = new Date().toISOString();
+      await seed(tok, [{ ...base, release: "r1", occurred_at: ago(3) }]);
+      await resolve(await fpOf(), { at: ago(1), lastRelease: "r1" });
+      await seed(tok, [{ ...base, release: "r2", occurred_at: new Date().toISOString() }]);
+      const [row] = await issues();
+      expect(row).toMatchObject({ status: "open", regression_count: 1, resolved_by: "test", event_count: 2 });
+      expect(row.regressed_at >= started).toBe(true);
+    });
+
+    it("an old deploy still running does not reopen", async () => {
+      await seed(tok, [{ ...base, release: "r1", occurred_at: ago(3) }]);
+      await resolve(await fpOf(), { at: ago(1), lastRelease: "r1" });
+      await seed(tok, [{ ...base, release: "r1", occurred_at: new Date().toISOString() }]);
+      const [row] = await issues();
+      expect(row).toMatchObject({ status: "resolved", event_count: 2, regression_count: 0 });
+    });
+
+    it("an event without release reopens", async () => {
+      await seed(tok, [{ ...base, occurred_at: ago(3) }]);
+      const fp = await fpOf();
+      await resolve(fp, { at: ago(1), lastRelease: null });
+      await seed(tok, [{ ...base, occurred_at: new Date().toISOString() }]);
+      expect((await issues())[0]).toMatchObject({ status: "open", regression_count: 1 });
+
+      await resolve(fp, { at: ago(1), lastRelease: "r1" });
+      await seed(tok, [{ ...base, occurred_at: new Date().toISOString() }]);
+      expect((await issues())[0]).toMatchObject({ status: "open", regression_count: 2 });
+    });
+
+    it("a late event from before the resolution does not reopen", async () => {
+      await seed(tok, [{ ...base, release: "r1", occurred_at: ago(3) }]);
+      await resolve(await fpOf(), { at: ago(1), lastRelease: "r1", lastSeen: ago(0.5) });
+      await seed(tok, [{ ...base, release: "r0", occurred_at: ago(2) }]);
+      const [row] = await issues();
+      expect(row).toMatchObject({ status: "resolved", last_release: "r1", regression_count: 0 });
+    });
+
+    it("a batch mixing a late and a new event reopens once", async () => {
+      await seed(tok, [{ ...base, release: "r1", occurred_at: ago(3) }]);
+      await resolve(await fpOf(), { at: ago(1), lastRelease: "r1", lastSeen: ago(0.5) });
+      await seed(tok, [
+        { ...base, release: "r0", occurred_at: ago(2) },
+        { ...base, release: "r2", occurred_at: new Date().toISOString() },
+      ]);
+      expect((await issues())[0]).toMatchObject({ status: "open", regression_count: 1 });
+    });
+
+    it("ignored issues stay ignored and keep counting; expired ones reopen without regression", async () => {
+      await seed(tok, [{ ...base, occurred_at: ago(3) }]);
+      const fp = await fpOf();
+      await env.DB.prepare("UPDATE issues SET status='ignored' WHERE fingerprint=?").bind(fp).run();
+      await seed(tok, [{ ...base, occurred_at: new Date().toISOString() }]);
+      expect((await issues())[0]).toMatchObject({ status: "ignored", event_count: 2 });
+
+      await env.DB.prepare("UPDATE issues SET ignored_until=? WHERE fingerprint=?").bind(ago(1), fp).run();
+      await seed(tok, [{ ...base, occurred_at: new Date().toISOString() }]);
+      expect((await issues())[0]).toMatchObject({ status: "open", regression_count: 0, regressed_at: null, event_count: 3 });
+    });
+  });
 });
