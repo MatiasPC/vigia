@@ -5,6 +5,8 @@ export interface Bindings {
   /** Optional read-only agent token (vgr_...): GET routes and the read MCP tools only. */
   AGENT_READ_TOKEN?: string;
   PUBLIC_URL?: string;
+  /** Optional: the hub's daily event budget, all projects together (positive integer; default HUB_DAILY_EVENTS_DEFAULT). */
+  HUB_DAILY_EVENTS?: string;
 }
 
 /** What an authenticated agent may do: everything (AGENT_TOKEN) or only read (AGENT_READ_TOKEN). */

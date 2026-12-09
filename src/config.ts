@@ -18,6 +18,14 @@ export const MAX_REF_CHARS = 64;
 // Storm protection, sized to the D1 / Workers free quotas (about 100k rows written and 100k requests a day).
 export const RATE_LIMIT_PER_MINUTE = 60; // accepted events per minute per project
 export const DAILY_EVENT_BUDGET = 2000; // accepted events per project per UTC day
+// Accepted events per UTC day for the whole hub, all projects together (services/hub-budget.ts); the HUB_DAILY_EVENTS
+// var overrides it. Sized so a full day of ingest plus the purge fits in 80% of D1 Free's 100000 rows written a day.
+// Measured (test/hub-budget.test.ts, meteredDb): an accepted 1-event request on a warm project writes 13 rows when it
+// is the first of its minute (it folds the closed minute rows into the day row), 10 otherwise. With 13:
+// 5000 x 13 + 20000 (PURGE_MAX_ROWS_WRITTEN_PER_RUN) = 85000 > 80000, so the default is the largest multiple of 500
+// that fits: 4500 x 13 + 20000 = 78500 <= 80000. (A request opening a new fingerprint costs more, 15-18 rows; batches
+// cost less per event, about 2 rows each for 50 events of one fingerprint.)
+export const HUB_DAILY_EVENTS_DEFAULT = 4500;
 export const CLOCK_FUTURE_TOLERANCE_MS = 5 * 60_000;
 export const CLOCK_PAST_WINDOW_MS = 7 * 86_400_000;
 
@@ -64,8 +72,8 @@ export const RATE_LIMIT_RETENTION_DAYS = 2;
 // Once a project's stored event rows reach this many bytes in a UTC day, further events are counted, not stored.
 export const STORED_BYTES_PER_PROJECT_PER_DAY = 4194304;
 // The purge deletes at most PURGE_CHUNK_ROWS rows per statement and runs at most PURGE_MAX_CHUNKS_PER_RUN statements
-// per run, shared equally by its steps (10 each with today's 4 steps: events, counters, rate limits, issues). Workers
-// Free allows 50 D1 queries per invocation.
+// per run, shared equally by its steps (10 each with today's 4 steps: events, counters, rate limits, issues), plus one
+// DELETE of past hub_usage days. Workers Free allows 50 D1 queries per invocation.
 export const PURGE_CHUNK_ROWS = 1000;
 export const PURGE_MAX_CHUNKS_PER_RUN = 40;
 // Issues not seen for this many days are purged (same horizon as the counters).

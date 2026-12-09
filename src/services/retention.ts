@@ -49,8 +49,17 @@ export interface PurgeResult {
 export interface PurgeRun {
   /** D1's meta.rows_written summed over the run's DELETEs (rows and, in production, their index entries). */
   rows_written: number;
+  /** hub_usage rows deleted (past days of the hub's budget; not a step: the table has no project_id). */
+  hub_usage_deleted: number;
   steps: PurgeResult[];
 }
+
+/**
+ * Deletes hub_usage days that start before the cutoff, the same RATE_LIMIT_RETENTION_DAYS horizon as rate_limits'
+ * day rows (`day` is 'YYYY-MM-DD', compared with the cutoff instant as text). At most three rows a day, so one
+ * statement deletes them all.
+ */
+const HUB_USAGE_PURGE_SQL = "DELETE FROM hub_usage WHERE day < ?";
 
 /**
  * Deletes expired rows in chunks of `chunkRows`, giving each step an equal share of `maxChunks` DELETE statements
@@ -58,6 +67,7 @@ export interface PurgeRun {
  * row-write quota that ingest needs. A chunk asks for no more rows than the budget has left at the highest cost per
  * deleted row measured so far in the run (only a table costlier than any purged before it could overshoot, by less
  * than one chunk). Rows left over are deleted by the next runs. Statements run one at a time; each commits on its own.
+ * Before the steps, one DELETE drops past days of hub_usage; its rows written count toward the run's.
  */
 export async function purgeExpired(
   db: D1Database,
@@ -70,7 +80,9 @@ export async function purgeExpired(
   }: { chunkRows?: number; maxChunks?: number; maxRowsWritten?: number } = {},
 ): Promise<PurgeRun> {
   const share = Math.max(1, Math.floor(maxChunks / steps.length));
-  let written = 0;
+  const hubCutoff = new Date(now.getTime() - RATE_LIMIT_RETENTION_DAYS * 86_400_000).toISOString();
+  const hub = (await db.prepare(HUB_USAGE_PURGE_SQL).bind(hubCutoff).run()).meta;
+  let written = hub.rows_written ?? 0;
   let writesPerRow = 1; // measured: rows written per deleted row, the highest seen in this run
   const results: PurgeResult[] = [];
   for (const step of steps) {
@@ -89,5 +101,5 @@ export async function purgeExpired(
     }
     results.push({ table: step.table, deleted, done });
   }
-  return { rows_written: written, steps: results };
+  return { rows_written: written, hub_usage_deleted: hub.changes ?? 0, steps: results };
 }

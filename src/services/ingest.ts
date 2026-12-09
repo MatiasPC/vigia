@@ -5,6 +5,7 @@ import {
   CLOCK_FUTURE_TOLERANCE_MS,
   CLOCK_PAST_WINDOW_MS,
   DAILY_EVENT_BUDGET,
+  HUB_DAILY_EVENTS_DEFAULT,
   MAX_BATCH_EVENTS,
   MAX_ENVIRONMENT_CHARS,
   MAX_MESSAGE_CHARS,
@@ -27,6 +28,7 @@ import { severityRank, type Severity } from "../lib/severity";
 import { hourBucket } from "../lib/time";
 import { newId, shortRef } from "../lib/tokens";
 import { EventIn, type EventInput } from "../schemas";
+import type { PendingAlert } from "./alerts";
 import { BROWSER_ORIGIN, isBrowserEvent, reduceBrowserEvent } from "./browser-events";
 import { ensureComponentStmts } from "./components";
 import { capBrowserIssues } from "./browser-overflow";
@@ -197,7 +199,13 @@ const BUDGET_ALERTS: Record<Extract<LimitKind, "day" | "browser_day">, { compone
   },
 };
 
-const REFUSALS: Record<LimitKind, { code: string; message: (retry: number) => string; hint: string }> = {
+const REFUSALS: Record<LimitKind, { code: string; message: (retry: number, hubBudget: number) => string; hint: string }> = {
+  hub_day: {
+    code: "hub_budget_exceeded",
+    message: (retry, hubBudget) =>
+      `The hub has used its daily budget of ${hubBudget} events, shared by all its projects; events are rejected until 00:00 UTC. Retry in ${retry}s.`,
+    hint: "The budget is the hub's, not this project's: every project of this hub is refused until it resets at 00:00 UTC. Send nothing before Retry-After passes.",
+  },
   day: {
     code: "daily_budget_exceeded",
     message: (retry) => `This project has used its daily budget of ${DAILY_EVENT_BUDGET} events; events are rejected until 00:00 UTC. Retry in ${retry}s.`,
@@ -222,10 +230,10 @@ const REFUSALS: Record<LimitKind, { code: string; message: (retry: number) => st
   },
 };
 
-function refusalError(limit: Extract<RateLimitDecision, { ok: false }>): ApiError {
+function refusalError(limit: Extract<RateLimitDecision, { ok: false }>, hubBudget: number): ApiError {
   const retry = limit.retryAfterSeconds;
   const r = REFUSALS[limit.limit];
-  return new ApiError(429, r.code, r.message(retry), { retry_after_seconds: retry, hint: r.hint }, { "retry-after": String(retry) });
+  return new ApiError(429, r.code, r.message(retry, hubBudget), { retry_after_seconds: retry, hint: r.hint }, { "retry-after": String(retry) });
 }
 
 /**
@@ -242,22 +250,35 @@ async function storeBudgetAlert(db: D1Database, project: ProjectRow, now: Date, 
   }
 }
 
+export interface IngestOptions {
+  /** An event the hub writes itself (it may use the reserved service name). */
+  hub?: boolean;
+  /** The hub's daily event budget, all projects together (the route passes hubDailyEvents(env)). */
+  hubBudget?: number;
+  /** Receives the alerts this request raised, before it returns or throws (today: the hub budget running out). */
+  onAlerts?: (alerts: PendingAlert[]) => void;
+}
+
 export async function ingestEvents(
   db: D1Database,
   project: ProjectRow,
   _tokenId: string,
   body: unknown,
   now: Date = new Date(),
-  { hub = false }: { hub?: boolean } = {},
+  { hub = false, hubBudget = HUB_DAILY_EVENTS_DEFAULT, onAlerts }: IngestOptions = {},
 ): Promise<IngestResult> {
   const { events: received, namesRead } = validate(project, body, hub);
   // Classified as received, before anything is cut, and reduced before the redaction budget is shared out.
   const browser = received.map(isBrowserEvent);
   const events = received.map((e, i) => (browser[i] ? reduceBrowserEvent(e) : e));
-  const limit = await consumeRateLimit(db, project.id, events.length, now, browser.filter(Boolean).length);
+  const limit = await consumeRateLimit(db, project.id, events.length, now, browser.filter(Boolean).length, hubBudget);
   if (!limit.ok) {
     if (limit.firstOverBudget && (limit.limit === "day" || limit.limit === "browser_day")) await storeBudgetAlert(db, project, now, limit.limit);
-    throw refusalError(limit);
+    // The hub's budget is no project's: its alert is handed to the caller (no event row: the hub is out of budget).
+    if (limit.firstOverBudget && limit.limit === "hub_day") {
+      onAlerts?.([{ kind: "hub_budget", day: now.toISOString().slice(0, 10), budget: hubBudget }]);
+    }
+    throw refusalError(limit, hubBudget);
   }
   return storeEvents(db, project, fitRedactionBudget(events, namesRead), now, { browser });
 }

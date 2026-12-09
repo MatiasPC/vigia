@@ -9,6 +9,7 @@ import { withNotice } from "../lib/notice";
 import { EventsQuery, GroupsQuery } from "../schemas";
 import { getEvent, listEvents } from "../services/events";
 import { listGroups } from "../services/groups";
+import { hubDailyEvents } from "../services/hub-budget";
 import { ingestEvents } from "../services/ingest";
 
 export const eventRoutes = new Hono<AppEnv>();
@@ -18,7 +19,11 @@ eventRoutes.post("/", requireIngest, async (c) => {
     maxBytes: MAX_BODY_BYTES,
     example: `Example: {"service":"web","component":"home","type":"error","message":"Something failed"}`,
   });
-  return c.json(await ingestEvents(c.env.DB, c.get("project"), c.get("tokenId"), body), 202);
+  const opts = {
+    hubBudget: hubDailyEvents(c.env),
+    onAlerts: () => {}, // Task 5 connects the notifier
+  };
+  return c.json(await ingestEvents(c.env.DB, c.get("project"), c.get("tokenId"), body, new Date(), opts), 202);
 });
 
 function parseQuery<S extends z.ZodType>(schema: S, query: Record<string, string>): z.infer<S> {
