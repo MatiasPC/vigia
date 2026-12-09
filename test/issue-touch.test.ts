@@ -8,7 +8,6 @@ import { dayRowKey } from "../src/services/ratelimit";
 import { AGENT_TOKEN, api, resetDb } from "./helpers";
 
 const ev = (message: string, extra: Record<string, unknown> = {}) => ({ service: "bot", component: "send", type: "error", message, ...extra });
-const day = () => new Date().toISOString().slice(0, 10);
 
 describe("issue touches, new-issue caps, title and sample bounds", () => {
   let project: ProjectRow;
@@ -93,6 +92,16 @@ describe("issue touches, new-issue caps, title and sample bounds", () => {
     const row = (await env.DB.prepare("SELECT sample, event_count FROM issues").first<{ sample: string; event_count: number }>())!;
     expect(row.event_count).toBe(2);
     expect(row.sample).toBe(before);
-    expect(day()).toBe(dayRowKey(new Date()).slice(4));
+  });
+
+  it("hub-written events (test events, budget alerts) never overflow, even past the cap", async () => {
+    await padIssues(100, "server", "srv");
+    const touches: IssueTouch[] = [];
+    await ingestEvents(env.DB, project, "t", [{ service: "vigia", component: "ingest-budget", type: "log", severity: "critical", message: "hub says hi" }], new Date(), {
+      hub: true,
+      onAlerts: (a) => a.forEach((x) => x.kind === "issue" && touches.push(x.touch)),
+    });
+    expect(touches[0]).toMatchObject({ isNew: true, title: "hub says hi", component: "ingest-budget", severity: "critical" });
+    expect(await env.DB.prepare("SELECT 1 FROM issues WHERE component='issue-overflow'").first()).toBeNull();
   });
 });

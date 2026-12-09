@@ -244,7 +244,7 @@ async function storeBudgetAlert(db: D1Database, project: ProjectRow, now: Date, 
   const { component, message } = BUDGET_ALERTS[kind];
   const alert = EventIn.parse({ service: RESERVED_SERVICE, component, type: "log", severity: "critical", message });
   try {
-    await storeEvents(db, project, [alert], now, { pastStorageCap: true });
+    await storeEvents(db, project, [alert], now, { pastStorageCap: true, hubWritten: true });
   } catch (err) {
     console.error("budget_alert_failed", err); // the 429 still goes out
   }
@@ -280,7 +280,7 @@ export async function ingestEvents(
     }
     throw refusalError(limit, hubBudget);
   }
-  return storeEvents(db, project, fitRedactionBudget(events, namesRead), now, { browser, onAlerts });
+  return storeEvents(db, project, fitRedactionBudget(events, namesRead), now, { browser, onAlerts, hubWritten: hub });
 }
 
 /** The UTF-8 bytes of one stored events row: every column, all text. */
@@ -291,18 +291,19 @@ const EVENT_ROW_BYTES = `length(CAST(id || project_id || service || component ||
  * Stores already-validated, budget-fitted events (counters, sampled rows, catalog) in one atomic batch. Not rate
  * limited. `browser[i]` says whether events[i] is browser-relayed (absent: not). `pastStorageCap` (the hub's budget
  * alerts only) stores rows even when the day's stored-bytes budget is spent; their bytes are still added.
+ * `hubWritten` (events the hub writes itself) exempts them from the new-issue cap.
  */
 async function storeEvents(
   db: D1Database,
   project: ProjectRow,
   events: EventInput[],
   now: Date,
-  { browser = [], pastStorageCap = false, onAlerts }: { browser?: boolean[]; pastStorageCap?: boolean; onAlerts?: (alerts: PendingAlert[]) => void } = {},
+  { browser = [], pastStorageCap = false, hubWritten = false, onAlerts }: { browser?: boolean[]; pastStorageCap?: boolean; hubWritten?: boolean; onAlerts?: (alerts: PendingAlert[]) => void } = {},
 ): Promise<IngestResult> {
   const nowIso = now.toISOString();
   const dayKey = dayRowKey(now);
   const prepared = await Promise.all(events.map((e, i) => prepare(project, e, browser[i] ?? false, now)));
-  await capNewIssues(db, project.id, prepared, now);
+  if (!hubWritten) await capNewIssues(db, project.id, prepared, now); // the hub's own events never overflow
 
   const groups = new Map<string, Prepared[]>();
   for (const p of prepared) {
