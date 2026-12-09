@@ -10,7 +10,7 @@ const err = async (r: Response) => ((await r.json()) as any).error;
 
 beforeEach(resetDb);
 
-async function mkProject(slug = "adp"): Promise<string> {
+async function mkProject(slug = "shop"): Promise<string> {
   const b = (await (await api("/api/v1/projects", { method: "POST", token: AGENT_TOKEN, body: { slug, name: slug } })).json()) as any;
   return b.ingest_token.token;
 }
@@ -210,7 +210,7 @@ describe(`reflected input in error messages is clipped to ${MAX_REFLECTED_CHARS}
     const tok = await mkProject();
     await expectClipped(await api(`/${long}`), 404);
     await expectClipped(await api(`/api/v1/projects/${long}`, { token: AGENT_TOKEN }), 404);
-    await expectClipped(await api(`/api/v1/projects/adp/tokens/${long}`, { method: "DELETE", token: AGENT_TOKEN }), 404);
+    await expectClipped(await api(`/api/v1/projects/shop/tokens/${long}`, { method: "DELETE", token: AGENT_TOKEN }), 404);
     await expectClipped(await api(`/api/v1/projects/${long}/components?service=web&component=home`, { method: "DELETE", token: AGENT_TOKEN }), 404);
     await expectClipped(await api(`/api/v1/events/${long}`, { token: AGENT_TOKEN }), 404);
     await expectClipped(await api(`/api/v1/events?since=${long}`, { token: AGENT_TOKEN }), 422);

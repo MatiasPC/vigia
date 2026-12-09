@@ -6,7 +6,7 @@ const agent = (path: string, method = "GET", body?: unknown) => api(path, { meth
 const json = async (r: Response) => (await r.json()) as any;
 const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
 
-async function mkProject(slug = "adp"): Promise<string> {
+async function mkProject(slug = "shop"): Promise<string> {
   const b = await json(await agent("/api/v1/projects", "POST", { slug, name: slug }));
   return b.ingest_token.token;
 }
@@ -88,7 +88,7 @@ describe("issues from ingest", () => {
   });
 
   it("hub events create issues too", async () => {
-    const r = await agent("/api/v1/projects/adp/test-event", "POST");
+    const r = await agent("/api/v1/projects/shop/test-event", "POST");
     expect(r.status).toBeLessThan(300);
     const rows = await issues();
     expect(rows).toHaveLength(1);

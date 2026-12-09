@@ -13,7 +13,7 @@ const ingest = (token: string, body: unknown) => api("/api/v1/events", { method:
 const lastEvent = () => env.DB.prepare("SELECT * FROM events ORDER BY rowid DESC LIMIT 1").first<any>();
 const ok = { service: "web", component: "home", type: "error", message: "boom" };
 
-async function mkProject(slug = "adp"): Promise<string> {
+async function mkProject(slug = "shop"): Promise<string> {
   return (await json(await agent("/api/v1/projects", "POST", { slug, name: slug }))).ingest_token.token;
 }
 
@@ -143,13 +143,13 @@ describe("reserved service name", () => {
     }
     const counters = (await env.DB.prepare("SELECT DISTINCT service FROM event_counters").all<{ service: string }>()).results;
     expect(counters.map((c) => c.service)).toEqual(["client-vigia"]);
-    const { components } = await json(await agent("/api/v1/projects/adp/components"));
+    const { components } = await json(await agent("/api/v1/projects/shop/components"));
     expect(components.map((c: any) => `${c.service}/${c.component}`)).toEqual(["client-vigia/ingest-budget"]);
     expect((await json(await agent("/api/v1/events?service=vigia"))).events).toHaveLength(0);
   });
 
   it("the hub's own test event keeps 'vigia'", async () => {
-    const sent = await json(await agent("/api/v1/projects/adp/test-event", "POST"));
+    const sent = await json(await agent("/api/v1/projects/shop/test-event", "POST"));
     expect((await json(await agent(`/api/v1/events/${sent.event_id}`))).service).toBe("vigia");
   });
 });
@@ -165,12 +165,12 @@ describe("auto-registered components", () => {
         ).bind(`cmp_seed_${i}`, projectId, `seed-${i}`),
       ),
     );
-  const catalog = async () => (await json(await agent("/api/v1/projects/adp/components"))).components as any[];
+  const catalog = async () => (await json(await agent("/api/v1/projects/shop/components"))).components as any[];
 
   beforeEach(async () => {
     await resetDb();
     tok = await mkProject();
-    projectId = (await requireProjectRow(env.DB, "adp")).id;
+    projectId = (await requireProjectRow(env.DB, "shop")).id;
   });
 
   it(`stops at ${AUTO_COMPONENTS_MAX} per project; past it the event is still stored, the catalog does not grow`, async () => {
@@ -190,7 +190,7 @@ describe("auto-registered components", () => {
 
   it("documented components do not count; auto rows are undocumented with an empty description", async () => {
     await seedAuto(AUTO_COMPONENTS_MAX);
-    await agent("/api/v1/projects/adp/components", "PUT", { components: [{ service: "web", component: "seed-0", description: "Documented now" }] });
+    await agent("/api/v1/projects/shop/components", "PUT", { components: [{ service: "web", component: "seed-0", description: "Documented now" }] });
     await ingest(tok, { ...ok, component: "fresh" });
     const fresh = (await catalog()).find((c) => c.component === "fresh");
     expect(fresh).toMatchObject({ documented: false, description: null, paths: [] });
@@ -214,12 +214,12 @@ describe("notice on read results", () => {
 
   it("comes first in every REST events, groups, event, project and catalog read; the rest is unchanged", async () => {
     const reads: [string, string][] = [
-      ["/api/v1/events?project=adp", "events"],
-      ["/api/v1/events/groups?project=adp", "groups"],
+      ["/api/v1/events?project=shop", "events"],
+      ["/api/v1/events/groups?project=shop", "groups"],
       [`/api/v1/events/${eventId}`, "id"],
       ["/api/v1/projects", "projects"],
-      ["/api/v1/projects/adp", "project"],
-      ["/api/v1/projects/adp/components", "components"],
+      ["/api/v1/projects/shop", "project"],
+      ["/api/v1/projects/shop/components", "components"],
     ];
     for (const [path, field] of reads) {
       const body = await json(await agent(path));
@@ -232,11 +232,11 @@ describe("notice on read results", () => {
   it("comes first in every MCP read tool result that carries event or catalog text", async () => {
     const client = await mcp();
     const calls: [string, Record<string, unknown>, string][] = [
-      ["list_events", { project: "adp" }, "events"],
-      ["list_event_groups", { project: "adp" }, "groups"],
+      ["list_events", { project: "shop" }, "events"],
+      ["list_event_groups", { project: "shop" }, "groups"],
       ["get_event", { id: eventId }, "id"],
       ["list_projects", {}, "projects"],
-      ["get_project", { slug: "adp" }, "project"],
+      ["get_project", { slug: "shop" }, "project"],
     ];
     for (const [name, args, field] of calls) {
       const body = await toolJson(client, name, args);

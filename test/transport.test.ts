@@ -5,7 +5,7 @@ import type { Bindings } from "../src/env";
 import app from "../src/index";
 import { AGENT_TOKEN, ORIGIN, api, meteredDb, resetDb } from "./helpers";
 
-const DEPLOYED_URL = "https://vigia.matiasperaltacharro.workers.dev";
+const DEPLOYED_URL = "https://vigia.example.com";
 const err = async (r: Response) => ((await r.json()) as { error: { code: string; message: string; hint?: string } }).error;
 
 /** Calls the app in-process, so the test can see whether the request body was read and D1 was used. */
@@ -21,9 +21,9 @@ beforeEach(resetDb);
 describe("https only", () => {
   it("plain-http GET and HEAD without a token get a 308 to the same https URL", async () => {
     for (const method of ["GET", "HEAD"]) {
-      const { res, statements } = await direct("http://vigia.test/api/v1/events/groups?project=adp&since=24h", { method });
+      const { res, statements } = await direct("http://vigia.test/api/v1/events/groups?project=shop&since=24h", { method });
       expect(res.status).toBe(308);
-      expect(res.headers.get("location")).toBe("https://vigia.test/api/v1/events/groups?project=adp&since=24h");
+      expect(res.headers.get("location")).toBe("https://vigia.test/api/v1/events/groups?project=shop&since=24h");
       expect(statements).toBe(0);
     }
   });
@@ -32,7 +32,7 @@ describe("https only", () => {
     const tokens = [AGENT_TOKEN, "vgi_" + "k".repeat(43), "vgr_" + "r".repeat(43)];
     for (const method of ["GET", "HEAD"]) {
       for (const token of tokens) {
-        const { res, statements } = await direct("http://vigia.test/api/v1/events?project=adp", {
+        const { res, statements } = await direct("http://vigia.test/api/v1/events?project=shop", {
           method,
           headers: { authorization: `Bearer ${token}` },
         });

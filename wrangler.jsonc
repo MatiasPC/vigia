@@ -6,12 +6,11 @@
   "observability": { "enabled": true },
   "workers_dev": true,
   "preview_urls": false,
-  "vars": { "PUBLIC_URL": "https://vigia.matiasperaltacharro.workers.dev" },
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "vigia",
-      "database_id": "b14110ce-c288-45a4-800e-6760680b15de",
+      "database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "migrations"
     }
   ],

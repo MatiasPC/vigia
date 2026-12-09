@@ -26,7 +26,7 @@ async function run(fn: () => Promise<unknown>): Promise<CallToolResult> {
   }
 }
 
-const slug = z.string().min(1).describe("Project slug, e.g. 'adp'");
+const slug = z.string().min(1).describe("Project slug, e.g. 'shop'");
 
 /** Said wherever an agent reads event text: browsers can reach an app's client-error route anonymously. */
 export const UNTRUSTED_EVENT_TEXT =
@@ -73,7 +73,7 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
   server.registerTool(
     "get_project",
     {
-      description: "Returns one project with its components and ingest tokens (metadata only). Example: slug 'adp'.",
+      description: "Returns one project with its components and ingest tokens (metadata only). Example: slug 'shop'.",
       inputSchema: z.object({ slug }),
       annotations: { readOnlyHint: true },
     },
@@ -84,7 +84,7 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
     "create_project",
     {
       description:
-        "Creates a project and returns it with its first ingest token (shown once). Use when integrating a new app. Required: slug (2-40 chars, lowercase letters, digits and dashes, starting with a letter or digit; pattern ^[a-z0-9][a-z0-9-]{1,39}$; cannot be changed later) and name. Optional: description, url, repo_url. Example: slug 'adp', name 'ADP CRM', url 'https://adp-crm.vercel.app'.",
+        "Creates a project and returns it with its first ingest token (shown once). Use when integrating a new app. Required: slug (2-40 chars, lowercase letters, digits and dashes, starting with a letter or digit; pattern ^[a-z0-9][a-z0-9-]{1,39}$; cannot be changed later) and name. Optional: description, url, repo_url. Example: slug 'shop', name 'Shop', url 'https://shop.example.com'.",
       inputSchema: ProjectCreate,
     },
     (input) => run(() => createProject(db, input)),
@@ -94,7 +94,7 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
     "create_ingest_token",
     {
       description:
-        "Issues an additional ingest token (vgi_...) for a project, shown once. Use to give another service or environment its own token. Example: slug 'adp', label 'bot-production'.",
+        "Issues an additional ingest token (vgi_...) for a project, shown once. Use to give another service or environment its own token. Example: slug 'shop', label 'bot-production'.",
       inputSchema: z.object({ slug, ...TokenCreate.shape }),
     },
     ({ slug, label }) => run(() => createToken(db, slug, label)),
@@ -104,7 +104,7 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
     "upsert_components",
     {
       description:
-        "Creates or updates the project's component catalogue (the service/component pairs that events refer to), each with a one-line description. Use after reading the codebase. Example: slug 'adp', components [{service:'web', component:'home', description:'Landing page'}].",
+        "Creates or updates the project's component catalogue (the service/component pairs that events refer to), each with a one-line description. Use after reading the codebase. Example: slug 'shop', components [{service:'web', component:'home', description:'Landing page'}].",
       inputSchema: z.object({ slug, ...ComponentsUpsert.shape }),
     },
     ({ slug, components }) => run(async () => ({ components: await upsertComponents(db, slug, components) })),
@@ -114,7 +114,7 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
     "list_issues",
     {
       description:
-        `Start here to see what is failing. Lists issues: one per distinct error (fingerprint), with status (open, resolved, ignored), severity, counts in the window and the previous one, is_new, is_regression and any live claim. Defaults: status 'open', since '24h'; for every open issue regardless of age pass since '90d'. Example: project 'turnos-medicos', status 'open', since '7d'. ${UNTRUSTED_EVENT_TEXT}`,
+        `Start here to see what is failing. Lists issues: one per distinct error (fingerprint), with status (open, resolved, ignored), severity, counts in the window and the previous one, is_new, is_regression and any live claim. Defaults: status 'open', since '24h'; for every open issue regardless of age pass since '90d'. Example: project 'clinic-booking', status 'open', since '7d'. ${UNTRUSTED_EVENT_TEXT}`,
       inputSchema: IssuesQuery,
       annotations: { readOnlyHint: true },
     },
@@ -136,7 +136,7 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
     "list_events",
     {
       description:
-        `To triage, start with list_issues. Lists events, newest first, with optional filters and a cursor for the next page. Use to see what happened recently. Example: project 'adp', severity 'critical', since '24h'. ${UNTRUSTED_EVENT_TEXT}`,
+        `To triage, start with list_issues. Lists events, newest first, with optional filters and a cursor for the next page. Use to see what happened recently. Example: project 'shop', severity 'critical', since '24h'. ${UNTRUSTED_EVENT_TEXT}`,
       inputSchema: EventsQuery,
       annotations: { readOnlyHint: true },
     },
@@ -157,7 +157,7 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
     "list_event_groups",
     {
       description:
-        `To triage, start with list_issues. Groups events by fingerprint (same error = one group) with counts and the most recent occurrence. Window counts are hour-granular (a window edge counts whole hours). Use to triage what is failing most. Example: project 'adp', since '24h'. ${UNTRUSTED_EVENT_TEXT}`,
+        `To triage, start with list_issues. Groups events by fingerprint (same error = one group) with counts and the most recent occurrence. Window counts are hour-granular (a window edge counts whole hours). Use to triage what is failing most. Example: project 'shop', since '24h'. ${UNTRUSTED_EVENT_TEXT}`,
       inputSchema: GroupsQuery,
       annotations: { readOnlyHint: true },
     },
@@ -168,7 +168,7 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
     "send_test_event",
     {
       description:
-        "Sends a test log event for a project to verify the hub receives and stores events. Use at the end of an integration. Example: slug 'adp'.",
+        "Sends a test log event for a project to verify the hub receives and stores events. Use at the end of an integration. Example: slug 'shop'.",
       inputSchema: z.object({ slug }),
     },
     ({ slug }) =>

@@ -13,7 +13,7 @@ const err = async (r: Response) => ((await r.json()) as any).error;
 const count = async (table: string) => (await env.DB.prepare(`SELECT COUNT(*) n FROM ${table}`).first<{ n: number }>())!.n;
 const lastEvent = () => env.DB.prepare("SELECT * FROM events ORDER BY rowid DESC LIMIT 1").first<any>();
 
-async function mkProject(slug = "adp"): Promise<string> {
+async function mkProject(slug = "shop"): Promise<string> {
   const b = (await (await agent("/api/v1/projects", "POST", { slug, name: slug })).json()) as any;
   return b.ingest_token.token;
 }
@@ -23,7 +23,7 @@ const ok = { service: "bot", component: "whatsapp-send", type: "error", message:
 // Fixed clock for limiter tests: 30 s into a minute, 7 h 50 min 30 s before the next 00:00 UTC.
 const T = new Date("2026-10-20T16:09:30.000Z");
 const SECONDS_TO_MIDNIGHT = 7 * 3600 + 50 * 60 + 30;
-const projectRow = async () => (await env.DB.prepare("SELECT * FROM projects WHERE slug = 'adp'").first<ProjectRow>())!;
+const projectRow = async () => (await env.DB.prepare("SELECT * FROM projects WHERE slug = 'shop'").first<ProjectRow>())!;
 const setDay = (projectId: string, n: number) =>
   env.DB.prepare(
     "INSERT INTO rate_limits (project_id, minute, count) VALUES (?, 'day:2026-10-20', ?) ON CONFLICT(project_id, minute) DO UPDATE SET count = excluded.count",
@@ -51,9 +51,9 @@ describe("event ingestion", () => {
     tok = await mkProject();
   });
 
-  it("stores an adp-shaped event with context and returns ids", async () => {
+  it("stores a shop-shaped event with context and returns ids", async () => {
     const r = await ingest(tok, {
-      project: "adp",
+      project: "shop",
       service: "bot",
       component: "whatsapp-send",
       type: "error",
@@ -87,9 +87,9 @@ describe("event ingestion", () => {
   });
 
   it("auto-registers unknown components as undocumented without clobbering documented ones", async () => {
-    await agent("/api/v1/projects/adp/components", "PUT", { components: [{ service: "bot", component: "whatsapp-send", description: "Sends messages" }] });
+    await agent("/api/v1/projects/shop/components", "PUT", { components: [{ service: "bot", component: "whatsapp-send", description: "Sends messages" }] });
     await ingest(tok, [ok, { ...ok, component: "new-thing" }]);
-    const { components } = (await (await agent("/api/v1/projects/adp/components")).json()) as any;
+    const { components } = (await (await agent("/api/v1/projects/shop/components")).json()) as any;
     expect(components.find((c: any) => c.component === "whatsapp-send")).toMatchObject({ documented: true, description: "Sends messages" });
     expect(components.find((c: any) => c.component === "new-thing")).toMatchObject({ documented: false });
   });
@@ -98,8 +98,8 @@ describe("event ingestion", () => {
     const a = await ingest(AGENT_TOKEN, ok);
     expect(a.status).toBe(403);
     expect((await err(a)).code).toBe("wrong_token_type");
-    const t = (await (await agent("/api/v1/projects/adp/tokens", "POST", { label: "x" })).json()) as any;
-    await agent(`/api/v1/projects/adp/tokens/${t.id}`, "DELETE");
+    const t = (await (await agent("/api/v1/projects/shop/tokens", "POST", { label: "x" })).json()) as any;
+    await agent(`/api/v1/projects/shop/tokens/${t.id}`, "DELETE");
     const r = await ingest(t.token, ok);
     expect(r.status).toBe(401);
     expect((await err(r)).code).toBe("invalid_token");
@@ -136,7 +136,7 @@ describe("event ingestion", () => {
     const r = await ingest(tok, { ...ok, component: "render:/leads/[id]" });
     expect(r.status).toBe(202);
     expect((await lastEvent()).component).toBe("render:/leads/:id");
-    const { components } = (await (await agent("/api/v1/projects/adp/components")).json()) as any;
+    const { components } = (await (await agent("/api/v1/projects/shop/components")).json()) as any;
     expect(components.find((c: any) => c.component === "render:/leads/:id")).toMatchObject({ documented: false });
   });
 
@@ -147,7 +147,7 @@ describe("event ingestion", () => {
     expect((await lastEvent()).component).toBe(masked);
     const counter = await env.DB.prepare("SELECT component FROM event_counters").first<{ component: string }>();
     expect(counter!.component).toBe(masked);
-    const { components } = (await (await agent("/api/v1/projects/adp/components")).json()) as any;
+    const { components } = (await (await agent("/api/v1/projects/shop/components")).json()) as any;
     expect(components.map((c: any) => c.component)).toEqual([masked]);
   });
 
@@ -180,7 +180,7 @@ describe("event ingestion", () => {
   });
 
   it("keeps catalog names strict", async () => {
-    const r = await agent("/api/v1/projects/adp/components", "PUT", { components: [{ service: "web", component: "render:/leads/[id]", description: "d" }] });
+    const r = await agent("/api/v1/projects/shop/components", "PUT", { components: [{ service: "web", component: "render:/leads/[id]", description: "d" }] });
     expect(r.status).toBe(422);
   });
 

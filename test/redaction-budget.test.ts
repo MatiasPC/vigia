@@ -206,7 +206,7 @@ describe("redaction budget on the ingest route", () => {
   });
 
   it("a batch of 15 events with 16 KB stacks is stored with its stacks cut and its messages whole", async () => {
-    const created = (await (await api("/api/v1/projects", { method: "POST", token: AGENT_TOKEN, body: { slug: "adp", name: "ADP" } })).json()) as any;
+    const created = (await (await api("/api/v1/projects", { method: "POST", token: AGENT_TOKEN, body: { slug: "shop", name: "Shop" } })).json()) as any;
     const batch = Array.from({ length: 15 }, (_, i) => ({
       service: "web",
       component: "home",

@@ -7,7 +7,7 @@ const agent = (path: string, method = "GET", body?: unknown) => api(path, { meth
 const json = async (r: Response) => (await r.json()) as any;
 const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
 
-async function mkProject(slug = "adp"): Promise<string> {
+async function mkProject(slug = "shop"): Promise<string> {
   const b = await json(await agent("/api/v1/projects", "POST", { slug, name: slug }));
   return b.ingest_token.token;
 }
@@ -38,7 +38,7 @@ describe("GET /api/v1/issues", () => {
     const r = await list("?since=48h");
     expect(Object.keys(r)[0]).toBe("notice");
     expect(r.issues.map((i: any) => i.title)).toEqual(["a", "b"]);
-    expect(r.issues[0]).toMatchObject({ project: "adp", status: "open", count_in_window: 2, count_prev_window: 0, event_count: 2, source: "server" });
+    expect(r.issues[0]).toMatchObject({ project: "shop", status: "open", count_in_window: 2, count_prev_window: 0, event_count: 2, source: "server" });
     const a24 = await list("?since=24h");
     expect(a24.issues[0]).toMatchObject({ title: "a", count_in_window: 1, count_prev_window: 1 });
     expect((await list("?since=48h&status=all")).issues).toHaveLength(3);
@@ -68,7 +68,7 @@ describe("GET /api/v1/issues", () => {
     await seed(tok2, [{ ...base, message: "z", occurred_at: ago(1) }]);
     expect((await list()).issues).toHaveLength(3);
     expect((await list("?project=other")).issues.map((i: any) => i.title)).toEqual(["z"]);
-    expect((await list("?project=adp&service=web&component=home")).issues.map((i: any) => i.title)).toEqual(["y"]);
+    expect((await list("?project=shop&service=web&component=home")).issues.map((i: any) => i.title)).toEqual(["y"]);
     expect((await list("?environment=production")).issues.map((i: any) => i.title)).toEqual(["x"]);
     expect((await list("?sort=count")).issues.map((i: any) => i.title)).toEqual(["y", "z", "x"]);
     expect((await list("?sort=first_seen")).issues.map((i: any) => i.title)).toEqual(["z", "y", "x"]);
@@ -115,7 +115,7 @@ describe("GET /api/v1/issues/:id", () => {
   const idOf = async (title = "boom") => (await sql("SELECT 1"), (await env.DB.prepare("SELECT id FROM issues WHERE title = ?").bind(title).first<{ id: string }>())!.id);
 
   it("returns the context pack of an issue", async () => {
-    await agent("/api/v1/projects/adp/components", "PUT", {
+    await agent("/api/v1/projects/shop/components", "PUT", {
       components: [{ service: "bot", component: "whatsapp-send", description: "Sends WhatsApp", paths: ["lib/bot.ts"] }],
     });
     const seeded = await seed(tok, [

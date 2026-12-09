@@ -26,7 +26,7 @@ const DAY = 86_400_000;
 const NOW = new Date("2026-10-25T03:17:00.000Z");
 const ago = (days: number, hours = 0) => new Date(NOW.getTime() - days * DAY - hours * 3_600_000).toISOString();
 
-async function mkProject(slug = "adp"): Promise<ProjectRow> {
+async function mkProject(slug = "shop"): Promise<ProjectRow> {
   await api("/api/v1/projects", { method: "POST", token: AGENT_TOKEN, body: { slug, name: slug } });
   return (await env.DB.prepare("SELECT * FROM projects WHERE slug = ?").bind(slug).first<ProjectRow>())!;
 }
@@ -251,7 +251,7 @@ describe("stored-bytes budget per project and UTC day", () => {
   });
 
   it("the hub's own budget alerts are stored even past the cap", async () => {
-    const browserProject = await mkProject("turnos");
+    const browserProject = await mkProject("booking");
     const overCap = (id: string, count: number, browser: number) =>
       env.DB.prepare("INSERT INTO rate_limits (project_id, minute, count, browser, stored_bytes) VALUES (?, 'day:2026-10-20', ?, ?, ?)")
         .bind(id, count, browser, STORED_BYTES_PER_PROJECT_PER_DAY)

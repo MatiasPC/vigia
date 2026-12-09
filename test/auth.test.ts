@@ -65,22 +65,22 @@ describe("read-only agent token (AGENT_READ_TOKEN, vgr_)", () => {
   let eventId: string;
   beforeEach(async () => {
     await resetDb();
-    await api("/api/v1/projects", { method: "POST", token: AGENT_TOKEN, body: { slug: "adp", name: "ADP" } });
-    await api("/api/v1/projects/adp/components", {
+    await api("/api/v1/projects", { method: "POST", token: AGENT_TOKEN, body: { slug: "shop", name: "Shop" } });
+    await api("/api/v1/projects/shop/components", {
       method: "PUT",
       token: AGENT_TOKEN,
       body: { components: [{ service: "web", component: "home", description: "Landing" }] },
     });
-    eventId = ((await (await api("/api/v1/projects/adp/test-event", { method: "POST", token: AGENT_TOKEN })).json()) as any).event_id;
+    eventId = ((await (await api("/api/v1/projects/shop/test-event", { method: "POST", token: AGENT_TOKEN })).json()) as any).event_id;
   });
 
   it("reads every GET route", async () => {
     for (const path of [
       "/api/v1/projects",
-      "/api/v1/projects/adp",
-      "/api/v1/projects/adp/components",
-      "/api/v1/events?project=adp",
-      "/api/v1/events/groups?project=adp",
+      "/api/v1/projects/shop",
+      "/api/v1/projects/shop/components",
+      "/api/v1/events?project=shop",
+      "/api/v1/events/groups?project=shop",
       `/api/v1/events/${eventId}`,
     ]) {
       const r = await api(path, { token: READ_TOKEN });
@@ -91,12 +91,12 @@ describe("read-only agent token (AGENT_READ_TOKEN, vgr_)", () => {
   it("every write route refuses it with 403 read_only_token and changes nothing", async () => {
     const writes: [string, string, unknown?][] = [
       ["POST", "/api/v1/projects", { slug: "other", name: "Other" }],
-      ["PATCH", "/api/v1/projects/adp", { name: "Renamed" }],
-      ["POST", "/api/v1/projects/adp/tokens", { label: "x" }],
-      ["DELETE", "/api/v1/projects/adp/tokens/tok_x"],
-      ["PUT", "/api/v1/projects/adp/components", { components: [{ service: "web", component: "new", description: "x" }] }],
-      ["DELETE", "/api/v1/projects/adp/components?service=web&component=home"],
-      ["POST", "/api/v1/projects/adp/test-event"],
+      ["PATCH", "/api/v1/projects/shop", { name: "Renamed" }],
+      ["POST", "/api/v1/projects/shop/tokens", { label: "x" }],
+      ["DELETE", "/api/v1/projects/shop/tokens/tok_x"],
+      ["PUT", "/api/v1/projects/shop/components", { components: [{ service: "web", component: "new", description: "x" }] }],
+      ["DELETE", "/api/v1/projects/shop/components?service=web&component=home"],
+      ["POST", "/api/v1/projects/shop/test-event"],
     ];
     for (const [method, path, body] of writes) {
       const r = await api(path, { method, token: READ_TOKEN, body });
@@ -105,15 +105,15 @@ describe("read-only agent token (AGENT_READ_TOKEN, vgr_)", () => {
       expect(e.code).toBe("read_only_token");
       expect(e.hint).toBeTruthy();
     }
-    const project = (await (await api("/api/v1/projects/adp", { token: AGENT_TOKEN })).json()) as any;
-    expect(project.project.name).toBe("ADP");
+    const project = (await (await api("/api/v1/projects/shop", { token: AGENT_TOKEN })).json()) as any;
+    expect(project.project.name).toBe("Shop");
     const components = project.components.map((c: any) => c.component);
     expect(components).toContain("home");
     expect(components).not.toContain("new");
     expect(project.tokens).toHaveLength(1);
-    const events = (await (await api("/api/v1/events?project=adp", { token: AGENT_TOKEN })).json()) as any;
+    const events = (await (await api("/api/v1/events?project=shop", { token: AGENT_TOKEN })).json()) as any;
     expect(events.events).toHaveLength(1);
-    expect((await (await api("/api/v1/projects", { token: AGENT_TOKEN })).json()) as any).toMatchObject({ projects: [{ slug: "adp" }] });
+    expect((await (await api("/api/v1/projects", { token: AGENT_TOKEN })).json()) as any).toMatchObject({ projects: [{ slug: "shop" }] });
   });
 
   it("an unknown vgr_ token -> 401 invalid_token", async () => {
@@ -152,7 +152,7 @@ describe("token-type confusion: each kind is refused where it does not belong", 
   let ingestToken: string;
   beforeEach(async () => {
     await resetDb();
-    const created = (await (await api("/api/v1/projects", { method: "POST", token: AGENT_TOKEN, body: { slug: "adp", name: "ADP" } })).json()) as any;
+    const created = (await (await api("/api/v1/projects", { method: "POST", token: AGENT_TOKEN, body: { slug: "shop", name: "Shop" } })).json()) as any;
     ingestToken = created.ingest_token.token;
   });
   const event = { service: "web", component: "home", type: "error", message: "boom" };
@@ -188,6 +188,6 @@ describe("token-type confusion: each kind is refused where it does not belong", 
   it("each kind works where it belongs", async () => {
     expect((await api("/api/v1/events", { method: "POST", token: ingestToken, body: event })).status).toBe(202);
     expect((await api("/api/v1/events", { token: READ_TOKEN })).status).toBe(200);
-    expect((await api("/api/v1/projects/adp/tokens", { method: "POST", token: AGENT_TOKEN, body: {} })).status).toBe(201);
+    expect((await api("/api/v1/projects/shop/tokens", { method: "POST", token: AGENT_TOKEN, body: {} })).status).toBe(201);
   });
 });

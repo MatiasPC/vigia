@@ -59,7 +59,7 @@ export async function readJson(c: Context<AppEnv>, opts: BodyOptions = {}): Prom
     return JSON.parse(text);
   } catch {
     throw new ApiError(400, "invalid_json", "The request body is not valid JSON.", {
-      hint: opts.example ?? `Example: {"slug":"adp","name":"ADP CRM"}`,
+      hint: opts.example ?? `Example: {"slug":"shop","name":"Shop"}`,
     });
   }
 }

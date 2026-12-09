@@ -10,8 +10,9 @@
     "dev": "wrangler dev",
     "test": "npm run embed && vitest run",
     "typecheck": "npm run embed && wrangler types && tsc --noEmit",
-    "deploy": "npm run embed && wrangler deploy",
+    "deploy": "npm run embed && wrangler deploy --config $(node scripts/wrangler-config.mjs)",
     "db:migrate:local": "wrangler d1 migrations apply vigia --local",
+    "db:migrate:remote": "wrangler d1 migrations apply vigia --remote --config $(node scripts/wrangler-config.mjs)",
     "gen-token": "node scripts/gen-token.mjs"
   },
   "keywords": [],

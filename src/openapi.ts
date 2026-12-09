@@ -39,7 +39,7 @@ const slugParam: Json = {
   name: "slug",
   in: "path",
   required: true,
-  description: "Project slug, e.g. 'adp'.",
+  description: "Project slug, e.g. 'shop'.",
   schema: { type: "string" },
 };
 

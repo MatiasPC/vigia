@@ -6,7 +6,7 @@ const agent = (path: string, method = "GET", body?: unknown) => api(path, { meth
 const json = async (r: Response) => (await r.json()) as any;
 const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
 
-async function mkProject(slug = "adp"): Promise<string> {
+async function mkProject(slug = "shop"): Promise<string> {
   const b = await json(await agent("/api/v1/projects", "POST", { slug, name: slug }));
   return b.ingest_token.token;
 }
@@ -30,16 +30,16 @@ describe("event queries", () => {
       { ...base, message: "two", severity: "critical", occurred_at: ago(2) },
       { service: "web", component: "home", type: "log", message: "three", occurred_at: ago(1) },
     ]);
-    const p1 = await json(await agent("/api/v1/events?project=adp&limit=2"));
+    const p1 = await json(await agent("/api/v1/events?project=shop&limit=2"));
     expect(p1.events.map((e: any) => e.message)).toEqual(["three", "two"]);
     expect(p1.next_cursor).toEqual(expect.any(String));
-    const p2 = await json(await agent(`/api/v1/events?project=adp&limit=2&cursor=${p1.next_cursor}`));
+    const p2 = await json(await agent(`/api/v1/events?project=shop&limit=2&cursor=${p1.next_cursor}`));
     expect(p2.events.map((e: any) => e.message)).toEqual(["one"]);
     expect(p2.next_cursor).toBeNull();
 
     const byRef = await json(await agent("/api/v1/events?ref=a1b2c3d4"));
     expect(byRef.events).toHaveLength(1);
-    expect(byRef.events[0]).toMatchObject({ message: "one", project: "adp", ref: "a1b2c3d4" });
+    expect(byRef.events[0]).toMatchObject({ message: "one", project: "shop", ref: "a1b2c3d4" });
     expect((await json(await agent("/api/v1/events?service=web&component=home"))).events).toHaveLength(1);
     expect((await json(await agent("/api/v1/events?severity=critical"))).events).toHaveLength(1);
     expect((await json(await agent("/api/v1/events?since=90m"))).events.map((e: any) => e.message)).toEqual(["three"]);
@@ -53,11 +53,11 @@ describe("event queries", () => {
     expect(list.events[0]).not.toHaveProperty("stack");
     const one = await json(await agent(`/api/v1/events/${ids[0]}`));
     expect(one.stack.split("\n")).toHaveLength(30);
-    expect(one).toMatchObject({ id: ids[0], metadata: {}, project: "adp" });
+    expect(one).toMatchObject({ id: ids[0], metadata: {}, project: "shop" });
   });
 
   it("groups by fingerprint with trend, novelty and catalog context", async () => {
-    await agent("/api/v1/projects/adp/components", "PUT", {
+    await agent("/api/v1/projects/shop/components", "PUT", {
       components: [{ service: "bot", component: "whatsapp-send", description: "Sends WhatsApp", paths: ["lib/bot/whatsapp.ts"] }],
     });
     await seed(tok, [
@@ -65,7 +65,7 @@ describe("event queries", () => {
       ...[2, 2, 2, 2, 2].map((h) => ({ ...base, occurred_at: ago(h) })),
       { service: "api", component: "billing", type: "error", severity: "critical", message: "charge failed", occurred_at: ago(1) },
     ]);
-    const g = await json(await agent("/api/v1/events/groups?project=adp&since=24h"));
+    const g = await json(await agent("/api/v1/events/groups?project=shop&since=24h"));
     expect(g.groups[0]).toMatchObject({ severity_max: "critical", is_new: true, count_in_window: 1, documented: false, component_paths: [] });
     expect(g.groups[1]).toMatchObject({
       component_paths: ["lib/bot/whatsapp.ts"],
@@ -74,7 +74,7 @@ describe("event queries", () => {
       count_in_window: 5,
       count_prev_window: 2,
       is_new: false,
-      project: "adp",
+      project: "shop",
       message: "boom",
     });
     expect(g.groups[1].sample_event_id).toEqual(expect.any(String));
@@ -85,7 +85,7 @@ describe("event queries", () => {
 
   it("marks truncated when more groups than limit", async () => {
     await seed(tok, ["alpha", "bravo", "charlie"].map((m) => ({ ...base, message: `${m} failed`, occurred_at: ago(1) })));
-    const g = await json(await agent("/api/v1/events/groups?project=adp&limit=2"));
+    const g = await json(await agent("/api/v1/events/groups?project=shop&limit=2"));
     expect(g.groups).toHaveLength(2);
     expect(g.truncated).toBe(true);
     expect(g.total_in_window).toBe(3);
@@ -101,7 +101,7 @@ describe("event queries", () => {
     const expectedTotal = events.length;
     await seed(tok, events.slice(0, 50));
     await seed(tok, events.slice(50));
-    const g = await json(await agent("/api/v1/events/groups?project=adp&limit=5"));
+    const g = await json(await agent("/api/v1/events/groups?project=shop&limit=5"));
     expect(g.groups).toHaveLength(5);
     expect(g.truncated).toBe(true);
     expect(g.total_in_window).toBe(expectedTotal);
@@ -115,7 +115,7 @@ describe("event queries", () => {
     const old = await seed(tok, [{ ...base, message: "old text 1", occurred_at: ago(30) }]);
     await seed(tok, [{ ...base, message: "old text 2", occurred_at: ago(2) }]);
     const until = ago(20);
-    const g = await json(await agent(`/api/v1/events/groups?project=adp&since=48h&until=${until}`));
+    const g = await json(await agent(`/api/v1/events/groups?project=shop&since=48h&until=${until}`));
     expect(g.groups).toHaveLength(1);
     expect(g.groups[0].message).toBe("old text 1");
     expect(g.groups[0].count_in_window).toBe(1);
@@ -141,7 +141,7 @@ describe("event queries", () => {
   });
 
   it("test-event goes through ingest and is queryable", async () => {
-    const r = await agent("/api/v1/projects/adp/test-event", "POST");
+    const r = await agent("/api/v1/projects/shop/test-event", "POST");
     expect(r.status).toBe(201);
     const b = await json(r);
     expect(b).toMatchObject({ event_id: expect.any(String), ref: expect.any(String), fingerprint: expect.any(String) });

@@ -38,7 +38,7 @@ function lenientName(what: string) {
 }
 
 function httpUrl(what: string) {
-  const message = `${what} must be an http(s) URL, e.g. 'https://adp-crm.vercel.app'`;
+  const message = `${what} must be an http(s) URL, e.g. 'https://shop.example.com'`;
   return z.url({ error: message }).refine((u) => /^https?:\/\//i.test(u), { error: message });
 }
 const projectUrl = httpUrl("url");
@@ -47,9 +47,9 @@ const repoUrl = httpUrl("repo_url");
 export const ProjectCreate = z.object({
   slug: z
     .string()
-    .regex(/^[a-z0-9][a-z0-9-]{1,39}$/, "slug must be lowercase letters, digits and dashes, e.g. 'adp' or 'turnos-medicos'")
+    .regex(/^[a-z0-9][a-z0-9-]{1,39}$/, "slug must be lowercase letters, digits and dashes, e.g. 'shop' or 'clinic-booking'")
     .describe("Short unique id, 2-40 chars: lowercase letters, digits and dashes, starting with a letter or digit. Pattern ^[a-z0-9][a-z0-9-]{1,39}$. Cannot be changed later."),
-  name: z.string().trim().min(1, "name is required, e.g. 'ADP CRM'").max(100).describe("Human-readable project name, up to 100 chars, e.g. 'ADP CRM'."),
+  name: z.string().trim().min(1, "name is required, e.g. 'Shop'").max(100).describe("Human-readable project name, up to 100 chars, e.g. 'Shop'."),
   description: z.string().max(500).describe("Optional. What the project is, up to 500 chars.").optional(),
   url: projectUrl.describe("Optional. Public URL of the deployed app (http or https).").optional(),
   repo_url: repoUrl.describe("Optional. Repository URL (http or https).").optional(),
@@ -148,7 +148,7 @@ const windowFields = {
 };
 
 export const EventsQuery = z.object({
-  project: optStr("project", "?project=adp", "Only this project, by slug, e.g. 'adp'. Omit to search all projects."),
+  project: optStr("project", "?project=shop", "Only this project, by slug, e.g. 'shop'. Omit to search all projects."),
   service: optStr("service", "?service=bot", "Only this service (layer), e.g. 'web', 'api', 'bot'."),
   component: optStr("component", "?component=whatsapp-send", "Only this component, e.g. 'whatsapp-send'. Usually combined with service."),
   severity: z
@@ -166,7 +166,7 @@ export const EventsQuery = z.object({
 export type EventsQueryInput = z.infer<typeof EventsQuery>;
 
 export const GroupsQuery = z.object({
-  project: optStr("project", "?project=adp", "Only this project, by slug, e.g. 'adp'. Omit to search all projects."),
+  project: optStr("project", "?project=shop", "Only this project, by slug, e.g. 'shop'. Omit to search all projects."),
   service: optStr("service", "?service=bot", "Only this service (layer), e.g. 'web', 'api', 'bot'."),
   component: optStr("component", "?component=whatsapp-send", "Only this component, e.g. 'whatsapp-send'. Usually combined with service."),
   environment: optStr("environment", "?environment=production", "Only this environment, e.g. 'production' or 'preview'."),
@@ -176,7 +176,7 @@ export const GroupsQuery = z.object({
 export type GroupsQueryInput = z.infer<typeof GroupsQuery>;
 
 export const IssuesQuery = z.object({
-  project: optStr("project", "?project=adp", "Only this project, by slug, e.g. 'adp'. Omit to search all projects."),
+  project: optStr("project", "?project=shop", "Only this project, by slug, e.g. 'shop'. Omit to search all projects."),
   status: z
     .enum(["open", "resolved", "ignored", "all"], { error: "status must be one of open, resolved, ignored, all, e.g. ?status=open" })
     .describe("Only issues in this status, or 'all'. Defaults to 'open'.")

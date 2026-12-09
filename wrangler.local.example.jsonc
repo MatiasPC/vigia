@@ -1,0 +1,20 @@
+{
+  "name": "vigia",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": { "PUBLIC_URL": "https://<your-worker>.workers.dev" },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "vigia",
+      "database_id": "<your-database-id>",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "build": { "command": "node scripts/embed.mjs", "watch_dir": ["src", "content", "snippets"] },
+  "triggers": { "crons": ["17 3 * * *"] }
+}

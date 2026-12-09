@@ -61,7 +61,7 @@ describe("MCP server", () => {
 
   it("list_issues and get_issue mirror REST", async () => {
     const admin = await connect();
-    const created = JSON.parse(textOf(await admin.callTool({ name: "create_project", arguments: { slug: "adp", name: "ADP CRM" } })));
+    const created = JSON.parse(textOf(await admin.callTool({ name: "create_project", arguments: { slug: "shop", name: "Shop" } })));
     const seeded = await api("/api/v1/events", {
       method: "POST",
       token: created.ingest_token.token,
@@ -94,32 +94,32 @@ describe("MCP server", () => {
 
   it("create_project → upsert_components → send_test_event → list_events round-trips", async () => {
     const client = await connect();
-    const created = await client.callTool({ name: "create_project", arguments: { slug: "adp", name: "ADP CRM" } });
+    const created = await client.callTool({ name: "create_project", arguments: { slug: "shop", name: "Shop" } });
     expect(created.isError).toBeFalsy();
-    expect(JSON.parse(textOf(created)).project.slug).toBe("adp");
+    expect(JSON.parse(textOf(created)).project.slug).toBe("shop");
 
     const comps = await client.callTool({
       name: "upsert_components",
-      arguments: { slug: "adp", components: [{ service: "web", component: "home", description: "Landing page" }] },
+      arguments: { slug: "shop", components: [{ service: "web", component: "home", description: "Landing page" }] },
     });
     expect(comps.isError).toBeFalsy();
 
-    const tok = await client.callTool({ name: "create_ingest_token", arguments: { slug: "adp" } });
+    const tok = await client.callTool({ name: "create_ingest_token", arguments: { slug: "shop" } });
     expect(JSON.parse(textOf(tok)).token).toMatch(/^vgi_/);
 
-    const sent = await client.callTool({ name: "send_test_event", arguments: { slug: "adp" } });
+    const sent = await client.callTool({ name: "send_test_event", arguments: { slug: "shop" } });
     expect(sent.isError).toBeFalsy();
 
-    const listed = JSON.parse(textOf(await client.callTool({ name: "list_events", arguments: { project: "adp", limit: 5 } })));
+    const listed = JSON.parse(textOf(await client.callTool({ name: "list_events", arguments: { project: "shop", limit: 5 } })));
     expect(listed.events.length).toBe(1);
 
     const one = JSON.parse(textOf(await client.callTool({ name: "get_event", arguments: { id: listed.events[0].id } })));
     expect(one.id).toBe(listed.events[0].id);
 
     const projects = JSON.parse(textOf(await client.callTool({ name: "list_projects", arguments: {} })));
-    expect(projects.projects[0].slug).toBe("adp");
-    expect(JSON.parse(textOf(await client.callTool({ name: "get_project", arguments: { slug: "adp" } }))).project.slug).toBe("adp");
-    const groups = JSON.parse(textOf(await client.callTool({ name: "list_event_groups", arguments: { project: "adp" } })));
+    expect(projects.projects[0].slug).toBe("shop");
+    expect(JSON.parse(textOf(await client.callTool({ name: "get_project", arguments: { slug: "shop" } }))).project.slug).toBe("shop");
+    const groups = JSON.parse(textOf(await client.callTool({ name: "list_event_groups", arguments: { project: "shop" } })));
     expect(groups.groups.length).toBe(1);
   });
 
@@ -161,20 +161,20 @@ describe("MCP server", () => {
 
   it("the read session's tools work and its write tools cannot be called", async () => {
     const admin = await connect();
-    await admin.callTool({ name: "create_project", arguments: { slug: "adp", name: "ADP CRM" } });
-    await admin.callTool({ name: "send_test_event", arguments: { slug: "adp" } });
+    await admin.callTool({ name: "create_project", arguments: { slug: "shop", name: "Shop" } });
+    await admin.callTool({ name: "send_test_event", arguments: { slug: "shop" } });
 
     const reader = await connect(READ_TOKEN);
-    const listed = JSON.parse(textOf(await reader.callTool({ name: "list_events", arguments: { project: "adp" } })));
+    const listed = JSON.parse(textOf(await reader.callTool({ name: "list_events", arguments: { project: "shop" } })));
     expect(listed.events).toHaveLength(1);
     const guide = await reader.callTool({ name: "get_integration_guide", arguments: {} });
     expect(guide.isError).toBeFalsy();
 
     const writes: [string, Record<string, unknown>][] = [
       ["create_project", { slug: "evil", name: "Evil" }],
-      ["create_ingest_token", { slug: "adp" }],
-      ["upsert_components", { slug: "adp", components: [{ service: "web", component: "x", description: "x" }] }],
-      ["send_test_event", { slug: "adp" }],
+      ["create_ingest_token", { slug: "shop" }],
+      ["upsert_components", { slug: "shop", components: [{ service: "web", component: "x", description: "x" }] }],
+      ["send_test_event", { slug: "shop" }],
     ];
     for (const [name, args] of writes) {
       const outcome = await reader.callTool({ name, arguments: args }).then(
@@ -184,11 +184,11 @@ describe("MCP server", () => {
       expect(outcome.isError, name).toBe(true);
     }
     const projects = JSON.parse(textOf(await admin.callTool({ name: "list_projects", arguments: {} })));
-    expect(projects.projects.map((p: { slug: string }) => p.slug)).toEqual(["adp"]);
-    const project = JSON.parse(textOf(await admin.callTool({ name: "get_project", arguments: { slug: "adp" } })));
+    expect(projects.projects.map((p: { slug: string }) => p.slug)).toEqual(["shop"]);
+    const project = JSON.parse(textOf(await admin.callTool({ name: "get_project", arguments: { slug: "shop" } })));
     expect(project.tokens).toHaveLength(1);
     expect(project.components.map((c: { component: string }) => c.component)).not.toContain("x");
-    const events = JSON.parse(textOf(await admin.callTool({ name: "list_events", arguments: { project: "adp" } })));
+    const events = JSON.parse(textOf(await admin.callTool({ name: "list_events", arguments: { project: "shop" } })));
     expect(events.events).toHaveLength(1);
   });
 

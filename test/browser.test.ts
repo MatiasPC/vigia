@@ -39,7 +39,7 @@ const setDay = (projectId: string, count: number, browser: number) =>
 const limitRows = async (projectId: string) =>
   (await env.DB.prepare("SELECT minute, count, browser FROM rate_limits WHERE project_id = ? ORDER BY minute").bind(projectId).all()).results;
 
-async function mkProject(slug = "adp"): Promise<{ tok: string; project: ProjectRow }> {
+async function mkProject(slug = "shop"): Promise<{ tok: string; project: ProjectRow }> {
   const tok = (await json(await agent("/api/v1/projects", "POST", { slug, name: slug }))).ingest_token.token;
   const project = (await env.DB.prepare("SELECT * FROM projects WHERE slug = ?").bind(slug).first<ProjectRow>())!;
   return { tok, project };
@@ -210,13 +210,13 @@ describe("browser-relayed events on ingest", () => {
     const browser = (await json(await ingest(tok, fromBrowser({ message: "browser failure" })))).ids[0];
     const server = (await json(await ingest(tok, { ...ok, message: "server failure", metadata: { path: "/api/x" } }))).ids[0];
 
-    const { events } = await json(await agent("/api/v1/events?project=adp"));
+    const { events } = await json(await agent("/api/v1/events?project=shop"));
     const sourceOf = Object.fromEntries(events.map((e: any) => [e.id, e.source]));
     expect(sourceOf).toEqual({ [browser]: "browser", [server]: "server" });
     expect((await json(await agent(`/api/v1/events/${browser}`))).source).toBe("browser");
     expect((await json(await agent(`/api/v1/events/${server}`))).source).toBe("server");
 
-    const { groups } = await json(await agent("/api/v1/events/groups?project=adp"));
+    const { groups } = await json(await agent("/api/v1/events/groups?project=shop"));
     const bySample = Object.fromEntries(groups.map((g: any) => [g.message, [g.sample_event_id, g.sample_source]]));
     expect(bySample).toEqual({ "browser failure": [browser, "browser"], "server failure": [server, "server"] });
 
@@ -228,9 +228,9 @@ describe("browser-relayed events on ingest", () => {
     await client.connect(transport);
     const text = async (name: string, args: Record<string, unknown>) =>
       JSON.parse(((await client.callTool({ name, arguments: args })).content as { text: string }[])[0]!.text);
-    expect((await text("list_events", { project: "adp" })).events.map((e: any) => e.source).sort()).toEqual(["browser", "server"]);
+    expect((await text("list_events", { project: "shop" })).events.map((e: any) => e.source).sort()).toEqual(["browser", "server"]);
     expect((await text("get_event", { id: browser })).source).toBe("browser");
-    expect((await text("list_event_groups", { project: "adp" })).groups.map((g: any) => g.sample_source).sort()).toEqual(["browser", "server"]);
+    expect((await text("list_event_groups", { project: "shop" })).groups.map((g: any) => g.sample_source).sort()).toEqual(["browser", "server"]);
   });
 
   it("a group whose events were not stored has no sample and no sample source", async () => {
@@ -240,7 +240,7 @@ describe("browser-relayed events on ingest", () => {
     )
       .bind(new Date().toISOString().slice(0, 13), project.id, new Date().toISOString(), new Date().toISOString())
       .run();
-    const { groups } = await json(await agent("/api/v1/events/groups?project=adp"));
+    const { groups } = await json(await agent("/api/v1/events/groups?project=shop"));
     expect(groups[0]).toMatchObject({ message: "counted only", sample_event_id: null, sample_source: null });
   });
 });

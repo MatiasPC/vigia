@@ -47,8 +47,8 @@ Check first whether the project already exists: `list_projects` (`GET /api/v1/pr
 
 **New project:** `create_project` (`POST /api/v1/projects`).
 
-- `slug`: required, 2-40 characters, `^[a-z0-9][a-z0-9-]{1,39}$` (lowercase letters, digits, dashes), unique, immutable. Use the repo/product name, e.g. `adp`, `turnos-medicos`.
-- `name`: required, e.g. `ADP CRM`. Optional: `description`, `url` (production URL), `repo_url`.
+- `slug`: required, 2-40 characters, `^[a-z0-9][a-z0-9-]{1,39}$` (lowercase letters, digits, dashes), unique, immutable. Use the repo/product name, e.g. `shop`, `clinic-booking`.
+- `name`: required, e.g. `Shop`. Optional: `description`, `url` (production URL), `repo_url`.
 - The response contains the first ingest token (`vgi_...`), **shown once**. Keep it for the `local` env (step 4).
 
 ```bash
