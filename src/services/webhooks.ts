@@ -240,17 +240,29 @@ export async function deliver(
   }
 
   const result: DeliveryResult = { status: last.status, http_status: last.http, attempts, error: last.error, id: msgId };
-  await db.batch([
+  await db.batch(deliveryLogStmts(db, hook.id, { ...result, type, created_at: opts.now.toISOString() }));
+  return result;
+}
+
+/**
+ * The statements that log one delivery: insert its webhook_deliveries row, then delete the webhook's rows past
+ * WEBHOOK_DELIVERIES_KEPT. Run them in one batch (deliver(), and the notifier for webhooks it skips).
+ */
+export function deliveryLogStmts(
+  db: D1Database,
+  webhookId: string,
+  row: { id: string; type: AlertType; status: DeliveryStatus; http_status: number | null; attempts: number; error: string | null; created_at: string },
+): D1PreparedStatement[] {
+  return [
     db
       .prepare("INSERT INTO webhook_deliveries (id, webhook_id, type, status, http_status, attempts, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-      .bind(msgId, hook.id, type, result.status, result.http_status, attempts, result.error, opts.now.toISOString()),
+      .bind(row.id, webhookId, row.type, row.status, row.http_status, row.attempts, row.error, row.created_at),
     db
       .prepare(
         "DELETE FROM webhook_deliveries WHERE webhook_id = ? AND id NOT IN (SELECT id FROM webhook_deliveries WHERE webhook_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?)",
       )
-      .bind(hook.id, hook.id, WEBHOOK_DELIVERIES_KEPT),
-  ]);
-  return result;
+      .bind(webhookId, webhookId, WEBHOOK_DELIVERIES_KEPT),
+  ];
 }
 
 /** Sends the `test` alert to one webhook with the global fetch (the REST and MCP test endpoints). */

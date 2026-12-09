@@ -8,7 +8,7 @@ import { ingestEvents } from "../src/services/ingest";
 import { notify, type NotifyReport } from "../src/services/notify";
 import { dayRowKey } from "../src/services/ratelimit";
 import { purgeExpired } from "../src/services/retention";
-import { AGENT_TOKEN, api, resetDb } from "./helpers";
+import { AGENT_TOKEN, api, meteredDb, resetDb } from "./helpers";
 
 const HUB = "https://vigia.example.com";
 const NOW = new Date("2026-12-09T10:20:00.000Z");
@@ -171,12 +171,9 @@ describe("notify", () => {
     expect(types().every((t) => t === "issue.new" || t === "issue.spike")).toBe(true);
   });
 
-  it("spike fires once per day", async () => {
-    await createHook();
-    const [first] = await ingest(shop, [err("Payment gateway timeout")]);
-    const touch = issueTouch(first!);
+  /** 1 event per hour over the previous 24 hours, 6 in the current one: 6 >= 5 and 6 >= 3 x 24 / 24, a spike. */
+  async function seedSpike(touch: IssueTouch) {
     const hour = NOW.toISOString().slice(0, 13);
-    // 1 per hour over the previous 24 hours, 6 in the current one: 6 >= 5 and 6 >= 3 x 24 / 24.
     const seed = Array.from({ length: 24 }, (_, i) => {
       const h = new Date(NOW.getTime() - (i + 1) * 3_600_000).toISOString().slice(0, 13);
       return env.DB.prepare(
@@ -185,6 +182,13 @@ describe("notify", () => {
       ).bind(touch.fingerprint, h, shop.id, `${h}:00:00.000Z`, `${h}:00:00.000Z`);
     });
     await env.DB.batch([...seed, env.DB.prepare("UPDATE event_counters SET count = 6 WHERE fingerprint = ? AND hour = ?").bind(touch.fingerprint, hour)]);
+  }
+
+  it("spike fires once per day", async () => {
+    await createHook();
+    const [first] = await ingest(shop, [err("Payment gateway timeout")]);
+    const touch = issueTouch(first!);
+    await seedSpike(touch);
 
     const again: PendingAlert = { kind: "issue", touch: { ...touch, isNew: false, eventCount: 30 } };
     const { f, calls } = receiver();
@@ -202,6 +206,36 @@ describe("notify", () => {
     const later = new Date(NOW.getTime() + 30 * 60_000);
     expect(await notify(env, [again], { fetch: f, now: later, hubUrl: HUB })).toMatchObject({ sent: 0, suppressed: 1 });
     expect(calls).toHaveLength(1);
+  });
+
+  it("a production warning does not spike", async () => {
+    await createHook();
+    const [first] = await ingest(shop, [err("Slow payment gateway", { type: "log", severity: "warning" })]);
+    const touch = issueTouch(first!);
+    expect(touch).toMatchObject({ environment: "production", severity: "warning" });
+    await seedSpike(touch);
+    const { f, calls } = receiver();
+    const again: PendingAlert = { kind: "issue", touch: { ...touch, isNew: false, eventCount: 30 } };
+    expect(await notify(env, [again], { fetch: f, now: NOW, hubUrl: HUB })).toEqual({ sent: 0, failed: 0, skipped: 0, suppressed: 1 });
+    expect(calls).toHaveLength(0);
+    const row = await env.DB.prepare("SELECT last_notified FROM issues WHERE id = ?").bind(touch.issueId).first<{ last_notified: string }>();
+    expect(row!.last_notified).toBe("{}");
+  });
+
+  it("alerts no rule lets through cost no D1; with no webhook, only the webhook list is read", async () => {
+    const [staging] = await ingest(shop, [err("staging only", { environment: "staging" })]);
+    const [info] = await ingest(shop, [err("just info", { type: "log", severity: "info" })]);
+    const m = meteredDb();
+    expect(await notify({ ...env, DB: m.db }, [staging!, info!], { now: NOW, hubUrl: HUB })).toEqual({ sent: 0, failed: 0, skipped: 0, suppressed: 2 });
+    expect(m.statements()).toBe(0);
+
+    // A qualifying alert, but no active webhook: one read, no counter or $.new mark written.
+    const [fresh] = await ingest(shop, [err("nobody listens")]);
+    const q = meteredDb();
+    expect(await notify({ ...env, DB: q.db }, [fresh!], { now: NOW, hubUrl: HUB })).toEqual({ sent: 0, failed: 0, skipped: 0, suppressed: 0 });
+    expect(q.statements()).toBe(1);
+    expect(q.rowsWritten()).toBe(0);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM alert_counters").first<{ n: number }>())!.n).toBe(0);
   });
 
   it("browser: 5 alerts, then one notice, then silence", async () => {
@@ -346,7 +380,8 @@ describe("notify", () => {
     await agent("/api/v1/webhooks", "POST", { url: "https://receiver.invalid/" });
     const tokenRes = await agent("/api/v1/projects/shop/tokens", "POST", { label: "ci" });
     const token = ((await tokenRes.json()) as any).token as string;
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("fetch failed"));
+    // A 4xx is not retried, so the test does not wait out WEBHOOK_RETRY_DELAY_MS.
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("", { status: 400 }));
     const captured: Promise<unknown>[] = [];
     const ctx = { waitUntil: (p: Promise<unknown>) => captured.push(p), passThroughOnException() {}, props: {} } as unknown as ExecutionContext;
     const req = new Request("https://vigia.test/api/v1/events", {
@@ -358,8 +393,9 @@ describe("notify", () => {
     expect(res.status).toBe(202);
     expect(captured).toHaveLength(1);
     await Promise.all(captured);
-    expect(fetchSpy).toHaveBeenCalled();
-    const rows = (await env.DB.prepare("SELECT type, status, error FROM webhook_deliveries").all<any>()).results;
-    expect(rows).toEqual([{ type: "issue.new", status: "failed", error: "network_error" }]);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(String(fetchSpy.mock.calls[0]![0])).toBe("https://receiver.invalid/");
+    const rows = (await env.DB.prepare("SELECT type, status, http_status, attempts, error FROM webhook_deliveries").all<any>()).results;
+    expect(rows).toEqual([{ type: "issue.new", status: "failed", http_status: 400, attempts: 1, error: "http_400" }]);
   });
 });

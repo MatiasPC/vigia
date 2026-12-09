@@ -5,7 +5,6 @@ import {
   RESERVED_SERVICE,
   SPIKE_FACTOR,
   SPIKE_MIN_COUNT,
-  WEBHOOK_DELIVERIES_KEPT,
 } from "../config";
 import type { Bindings } from "../env";
 import { logError } from "../http/errors";
@@ -13,7 +12,7 @@ import { severityRank } from "../lib/severity";
 import { hourBucket } from "../lib/time";
 import { newId } from "../lib/tokens";
 import type { IssueTouch, MonitorChange, PendingAlert } from "./alerts";
-import { deliver, hookWants, listActiveWebhookRows, type AlertType, type DeliveryResult, type FetchBudget, type WebhookRow } from "./webhooks";
+import { deliver, deliveryLogStmts, hookWants, listActiveWebhookRows, type AlertType, type DeliveryResult, type FetchBudget, type WebhookRow } from "./webhooks";
 
 /** Deliveries by outcome (`skipped`: logged without a fetch), and alerts the rules and caps dropped. */
 export interface NotifyReport {
@@ -82,16 +81,12 @@ const HOURLY_COUNTER_SQL = `INSERT INTO alert_counters (project_id, key, count)
 
 const MARK_NEW_SQL = "UPDATE issues SET last_notified = json_set(last_notified, '$.new', ?2) WHERE id = ?1";
 
-const SKIPPED_SQL = `INSERT INTO webhook_deliveries (id, webhook_id, type, status, http_status, attempts, error, created_at)
-  VALUES (?, ?, 'digest', 'skipped', NULL, 0, 'delivery_cap', ?)`;
-const TRIM_SQL = `DELETE FROM webhook_deliveries WHERE webhook_id = ? AND id NOT IN (
-  SELECT id FROM webhook_deliveries WHERE webhook_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?)`;
-
 function classify(t: IssueTouch): "new" | "spike" | null {
   if (t.service === "uptime") return null; // monitors alert as monitor.*
+  if (severityRank(t.severity) < severityRank("error")) return null; // info and warning never alert, new or spiking
   const production = t.environment === "production";
-  if (t.isNew) return (production || t.service === RESERVED_SERVICE) && severityRank(t.severity) >= severityRank("error") ? "new" : null;
-  return production && t.severity !== "info" ? "spike" : null; // info events never alert
+  if (t.isNew) return production || t.service === RESERVED_SERVICE ? "new" : null;
+  return production ? "spike" : null;
 }
 
 function issueBody(t: IssueTouch, hubUrl: string) {
@@ -123,7 +118,7 @@ function withHub(p: Payload, hub: string): Payload {
  * Turns the alerts one request raised into signed webhook deliveries: production-only issue.new (plus the hub's own
  * alerts), at most one spike per issue and day, the browser and hourly caps, routing by project and subscribed type,
  * and one digest per webhook past MAX_DELIVERIES_PER_INVOCATION deliveries. Never throws: errors are logged as
- * notify_failed. With no active webhook nothing is read or counted.
+ * notify_failed. Alerts no rule lets through cost no D1; with no active webhook, only the webhook list is read.
  */
 export async function notify(env: Bindings, alerts: PendingAlert[], opts: NotifyOptions): Promise<NotifyReport> {
   const report: NotifyReport = { sent: 0, failed: 0, skipped: 0, suppressed: 0 };
@@ -136,15 +131,7 @@ export async function notify(env: Bindings, alerts: PendingAlert[], opts: Notify
 }
 
 async function run(db: D1Database, alerts: PendingAlert[], opts: NotifyOptions, report: NotifyReport): Promise<void> {
-  if (alerts.length === 0) return;
-  const hooks = await listActiveWebhookRows(db);
-  if (hooks.length === 0) return;
-  const now = opts.now ?? new Date();
-  const timestamp = now.toISOString();
-  const today = timestamp.slice(0, 10);
-  const hour = hourBucket(timestamp);
-
-  // Rule 1: which alerts may become messages.
+  // Rule 1: which alerts may become messages. Most ingest requests raise none, and then cost no D1 at all.
   const candidates: Candidate[] = [];
   const spikeSeen = new Set<string>();
   for (const a of alerts) {
@@ -160,6 +147,13 @@ async function run(db: D1Database, alerts: PendingAlert[], opts: NotifyOptions, 
     }
   }
   if (candidates.length === 0) return;
+  // With no active webhook, nothing is counted or marked: caps are spent only on alerts someone can receive.
+  const hooks = await listActiveWebhookRows(db);
+  if (hooks.length === 0) return;
+  const now = opts.now ?? new Date();
+  const timestamp = now.toISOString();
+  const today = timestamp.slice(0, 10);
+  const hour = hourBucket(timestamp);
 
   // One read: project slugs, and the spike candidates' counters for this hour and the 24 before it.
   const projectIds = [...new Set(candidates.flatMap((c) => (c.kind === "monitor" ? [c.change.projectId] : c.kind === "hub" ? [] : [c.touch.projectId])))];
@@ -329,10 +323,9 @@ async function run(db: D1Database, alerts: PendingAlert[], opts: NotifyOptions, 
   // The writes that follow the decisions (issue.new marks, skipped deliveries), alongside the deliveries.
   const writes: D1PreparedStatement[] = [
     ...markNew.map((id) => db.prepare(MARK_NEW_SQL).bind(id, timestamp)),
-    ...skipped.flatMap((hook) => [
-      db.prepare(SKIPPED_SQL).bind(newId("msg"), hook.id, timestamp),
-      db.prepare(TRIM_SQL).bind(hook.id, hook.id, WEBHOOK_DELIVERIES_KEPT),
-    ]),
+    ...skipped.flatMap((hook) =>
+      deliveryLogStmts(db, hook.id, { id: newId("msg"), type: "digest", status: "skipped", http_status: null, attempts: 0, error: "delivery_cap", created_at: timestamp }),
+    ),
   ];
   const budget = opts.budget ?? { remaining: MAX_DELIVERIES_PER_INVOCATION * 2 };
   const f = opts.fetch ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
