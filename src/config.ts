@@ -26,6 +26,9 @@ export const DAILY_EVENT_BUDGET = 2000; // accepted events per project per UTC d
 // that fits: 4500 x 13 + 20000 = 78500 <= 80000. (A request opening a new fingerprint costs more, 15-18 rows; batches
 // cost less per event, about 2 rows each for 50 events of one fingerprint.)
 export const HUB_DAILY_EVENTS_DEFAULT = 4500;
+// New server issues the hub opens per UTC day for requests a project or hub limit refused (services/hub-budget.ts):
+// a new problem is never lost, but this exception has its own cap.
+export const HUB_EXCEPTIONS_PER_DAY = 200;
 export const CLOCK_FUTURE_TOLERANCE_MS = 5 * 60_000;
 export const CLOCK_PAST_WINDOW_MS = 7 * 86_400_000;
 

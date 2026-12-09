@@ -30,6 +30,7 @@ import { newId, shortRef } from "../lib/tokens";
 import { EventIn, type EventInput } from "../schemas";
 import type { PendingAlert } from "./alerts";
 import { BROWSER_ORIGIN, isBrowserEvent, reduceBrowserEvent } from "./browser-events";
+import { admitNewIssuesPastLimit } from "./hub-exceptions";
 import { ensureComponentStmts } from "./components";
 import { capNewIssues } from "./issue-cap";
 import { issueTouchFromRow, issueUpsertStmts, type IssueUpsertRow } from "./issue-upsert";
@@ -277,6 +278,16 @@ export async function ingestEvents(
     // The hub's budget is no project's: its alert is handed to the caller (no event row: the hub is out of budget).
     if (limit.firstOverBudget && limit.limit === "hub_day") {
       onAlerts?.([{ kind: "hub_budget", day: now.toISOString().slice(0, 10), budget: hubBudget }]);
+    }
+    // A new server error still opens its issue past a project or hub limit (not past the browser limits).
+    if (limit.limit === "day" || limit.limit === "minute" || limit.limit === "hub_day") {
+      try {
+        const prepared = await Promise.all(fitRedactionBudget(events, namesRead).map((e, i) => prepare(project, e, browser[i]!, now)));
+        const touches = await admitNewIssuesPastLimit(db, project, prepared, now);
+        if (touches.length > 0) onAlerts?.(touches.map((touch) => ({ kind: "issue" as const, touch })));
+      } catch (err) {
+        console.error("exception_issue_failed", err); // the 429 still goes out
+      }
     }
     throw refusalError(limit, hubBudget);
   }

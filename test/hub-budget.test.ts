@@ -1,6 +1,13 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { HUB_DAILY_EVENTS_DEFAULT, PURGE_MAX_ROWS_WRITTEN_PER_RUN, RATE_LIMIT_PER_MINUTE } from "../src/config";
+import {
+  BROWSER_DAILY_BUDGET,
+  DAILY_EVENT_BUDGET,
+  HUB_DAILY_EVENTS_DEFAULT,
+  HUB_EXCEPTIONS_PER_DAY,
+  PURGE_MAX_ROWS_WRITTEN_PER_RUN,
+  RATE_LIMIT_PER_MINUTE,
+} from "../src/config";
 import type { Bindings, ProjectRow } from "../src/env";
 import { ApiError } from "../src/http/errors";
 import type { PendingAlert } from "../src/services/alerts";
@@ -65,7 +72,8 @@ describe("global hub budget", () => {
     await ingestEvents(env.DB, a, "t", [ok, ok], T, opts);
     expect((await refusal(ingestEvents(env.DB, a, "t", [ok, ok], T, opts))).code).toBe("hub_budget_exceeded"); // claims `over`
     const m = meteredDb();
-    expect((await refusal(ingestEvents(m.db, b, "t", [ok, ok], T, opts))).code).toBe("hub_budget_exceeded");
+    const chatter = { ...ok, type: "log", severity: "info" }; // an error would open an issue past the limit (a write)
+    expect((await refusal(ingestEvents(m.db, b, "t", [chatter, chatter], T, opts))).code).toBe("hub_budget_exceeded");
     expect(m.statements()).toBeGreaterThan(0); // answered by D1, not the memo
     expect(m.rowsWritten()).toBe(0);
     expect(await hubCount("2026-12-02")).toBe(2);
@@ -98,8 +106,8 @@ describe("global hub budget", () => {
     expect(onAlerts.mock.calls.flat(2).filter((x) => x.kind === "hub_budget")).toEqual([]); // the accepted batch only reports its issue
     onAlerts.mockClear();
     for (const p of [a, b]) expect((await refusal(ingestEvents(env.DB, p, "t", ok, T, opts))).code).toBe("hub_budget_exceeded");
-    expect(onAlerts).toHaveBeenCalledTimes(1);
-    expect(onAlerts).toHaveBeenCalledWith([{ kind: "hub_budget", day: "2026-12-03", budget: 3 }]);
+    const budgetAlerts = onAlerts.mock.calls.filter((c) => c[0]!.some((x) => x.kind === "hub_budget"));
+    expect(budgetAlerts).toEqual([[[{ kind: "hub_budget", day: "2026-12-03", budget: 3 }]]]);
   });
 
   it("firstOverBudget is true only for the refusal that claims the day's over marker", async () => {
@@ -191,5 +199,107 @@ describe("global hub budget", () => {
     expect(run.rows_written).toBeGreaterThanOrEqual(4);
     const days = (await env.DB.prepare("SELECT DISTINCT day FROM hub_usage ORDER BY day").all<{ day: string }>()).results.map((r) => r.day);
     expect(days).toEqual(["2026-10-24", "2026-10-25"]); // cutoff 2026-10-23T03:17Z
+  });
+
+  describe("a new server error still opens its issue past a refusal", () => {
+    const err = { service: "bot", component: "whatsapp-send", type: "error", severity: "error" };
+    const issues = async (p: ProjectRow) =>
+      (await env.DB.prepare("SELECT title, event_count FROM issues WHERE project_id = ? AND service = 'bot' ORDER BY title").bind(p.id).all<{ title: string; event_count: number }>()).results;
+    const eventRows = async (p: ProjectRow) =>
+      (await env.DB.prepare("SELECT COUNT(*) AS n FROM events WHERE project_id = ? AND service = 'bot'").bind(p.id).first<{ n: number }>())!.n;
+    const spend = (p: ProjectRow, now: Date, how: "day" | "minute" | "browser_day" | "hub") => {
+      const iso = now.toISOString();
+      const day = iso.slice(0, 10);
+      if (how === "hub") return env.DB.prepare("INSERT INTO hub_usage (day, key, count) VALUES (?, 'events', 1)").bind(day).run();
+      const [minute, count, browser] =
+        how === "day" ? [`day:${day}`, DAILY_EVENT_BUDGET, 0]
+        : how === "browser_day" ? [`day:${day}`, 0, BROWSER_DAILY_BUDGET]
+        : [`${iso.slice(0, 16)}`, RATE_LIMIT_PER_MINUTE, 0];
+      return env.DB.prepare("INSERT INTO rate_limits (project_id, minute, count, browser) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(project_id, minute) DO UPDATE SET count = ?3, browser = ?4").bind(p.id, minute, count, browser).run();
+    };
+
+    it("a refused request still opens an issue for a new server error and reports it", async () => {
+      const T = new Date("2026-12-11T10:00:00.000Z");
+      await spend(a, T, "day");
+      const onAlerts = vi.fn<(a: PendingAlert[]) => void>();
+      const e = await refusal(ingestEvents(env.DB, a, "t", { ...err, message: "fresh failure" }, T, { onAlerts }));
+      expect(e.code).toBe("daily_budget_exceeded");
+      expect(await issues(a)).toEqual([{ title: "fresh failure", event_count: 1 }].map((x) => expect.objectContaining(x)));
+      expect(await eventRows(a)).toBe(0);
+      const touches = onAlerts.mock.calls.flat(2).filter((x) => x.kind === "issue");
+      expect(touches).toEqual([{ kind: "issue", touch: expect.objectContaining({ isNew: true, eventCount: 1, source: "server" }) }]);
+      expect(await hubCount("2026-12-11", "exceptions")).toBe(1);
+      expect(await hubCount("2026-12-11")).toBeNull(); // no event counters
+    });
+
+    it("applies to minute and hub refusals too", async () => {
+      const Tm = new Date("2026-12-12T10:00:30.000Z");
+      await spend(a, Tm, "minute");
+      expect((await refusal(ingestEvents(env.DB, a, "t", { ...err, message: "minute one" }, Tm))).code).toBe("rate_limited");
+      expect((await issues(a)).map((i) => i.title)).toEqual(["minute one"]);
+
+      const Th = new Date("2026-12-13T10:00:30.000Z");
+      await spend(b, Th, "hub");
+      const e = await refusal(ingestEvents(env.DB, b, "t", { ...err, message: "hub one" }, Th, { hubBudget: 1 }));
+      expect(e.code).toBe("hub_budget_exceeded");
+      expect((await issues(b)).map((i) => i.title)).toEqual(["hub one"]);
+    });
+
+    it("not for known fingerprints, warnings, or browser events", async () => {
+      const T = new Date("2026-12-14T10:00:00.000Z");
+      await ingestEvents(env.DB, a, "t", { ...err, message: "known" }, T);
+      await spend(a, T, "day");
+      const browser = { ...err, message: "from browser", metadata: { origin: "client-error" } };
+      const batch = [
+        { ...err, message: "known" },
+        { ...err, message: "just a warning", severity: "warning" },
+        browser,
+      ];
+      expect((await refusal(ingestEvents(env.DB, a, "t", batch, T))).code).toBe("daily_budget_exceeded");
+      expect(await issues(a)).toEqual([expect.objectContaining({ title: "known", event_count: 1 })]);
+      expect(await hubCount("2026-12-14", "exceptions")).toBeNull();
+      // A mixed batch: only its new server error opens an issue.
+      expect((await refusal(ingestEvents(env.DB, a, "t", [...batch, { ...err, message: "new one" }], T))).code).toBe("daily_budget_exceeded");
+      expect((await issues(a)).map((i) => i.title)).toEqual(["known", "new one"]);
+      expect(await hubCount("2026-12-14", "exceptions")).toBe(1);
+    });
+
+    it("gives no exception to a request the browser limits refused", async () => {
+      const T = new Date("2026-12-15T10:00:00.000Z");
+      await spend(a, T, "browser_day");
+      const batch = [{ ...err, message: "server side" }, { ...err, message: "from browser", metadata: { origin: "client-error" } }];
+      expect((await refusal(ingestEvents(env.DB, a, "t", batch, T))).code).toBe("browser_daily_budget_exceeded");
+      expect(await issues(a)).toEqual([]);
+    });
+
+    it("stops at 200 per hub per day", async () => {
+      expect(HUB_EXCEPTIONS_PER_DAY).toBe(200);
+      const T = new Date("2026-12-16T10:00:00.000Z");
+      await spend(a, T, "day");
+      await env.DB.prepare("INSERT INTO hub_usage (day, key, count) VALUES ('2026-12-16', 'exceptions', 200)").run();
+      expect((await refusal(ingestEvents(env.DB, a, "t", { ...err, message: "one too many" }, T))).code).toBe("daily_budget_exceeded");
+      expect(await issues(a)).toEqual([]);
+      expect(await hubCount("2026-12-16", "exceptions")).toBe(200);
+      // With 199 used only one of two new errors fits.
+      await env.DB.prepare("UPDATE hub_usage SET count = 199 WHERE day = '2026-12-16' AND key = 'exceptions'").run();
+      await refusal(ingestEvents(env.DB, a, "t", [{ ...err, message: "first" }, { ...err, message: "second" }], T));
+      expect((await issues(a)).map((i) => i.title)).toEqual(["first"]);
+      expect(await hubCount("2026-12-16", "exceptions")).toBe(200);
+    });
+
+    it("runs no extra statement when nothing qualifies", async () => {
+      const T = new Date("2026-12-17T10:00:00.000Z");
+      await spend(a, T, "day");
+      const info = [{ ...ok, severity: "info", type: "log", message: "chatter" }];
+      const base = meteredDb();
+      await refusal(ingestEvents(base.db, a, "t", info, T)); // memo or D1: the refusal itself
+      const m = meteredDb();
+      await refusal(ingestEvents(m.db, a, "t", info, T));
+      const again = meteredDb();
+      await refusal(ingestEvents(again.db, a, "t", [{ ...ok, severity: "warning", message: "warn" }], T));
+      expect(m.statements()).toBe(again.statements());
+      expect(m.statements()).toBe(0); // the project's day is remembered: the refusal needs no D1 either
+      expect(m.rowsWritten()).toBe(0);
+    });
   });
 });
