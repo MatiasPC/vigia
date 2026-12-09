@@ -6,6 +6,7 @@ import {
   COUNTER_RETENTION_DAYS,
   DAILY_EVENT_BUDGET,
   EVENT_RETENTION_DAYS,
+  ISSUE_RETENTION_DAYS,
   MAX_STORED_PER_FINGERPRINT_HOUR,
   PURGE_CHUNK_ROWS,
   PURGE_MAX_CHUNKS_PER_RUN,
@@ -40,6 +41,11 @@ const insertCounter = (projectId: string, fp: string, hour: string) =>
     `INSERT INTO event_counters (fingerprint, hour, project_id, environment, service, component, type, message, severity_rank, count, first_at, last_at)
      VALUES (?, ?, ?, NULL, 'web', 'home', 'error', 'boom', 3, 1, ?, ?)`,
   ).bind(fp, hour, projectId, `${hour}:00:00.000Z`, `${hour}:00:00.000Z`);
+const insertIssue = (projectId: string, id: string, lastSeen: string) =>
+  env.DB.prepare(
+    `INSERT INTO issues (id, project_id, fingerprint, service, component, type, title, severity_rank, source, first_seen, last_seen, event_count, created_at, updated_at)
+     VALUES (?, ?, ?, 'web', 'home', 'error', 'boom', 3, 'server', ?, ?, 1, ?, ?)`,
+  ).bind(id, projectId, id, lastSeen, lastSeen, lastSeen, lastSeen);
 const insertLimit = (projectId: string, minute: string) =>
   env.DB.prepare("INSERT INTO rate_limits (project_id, minute, count) VALUES (?, ?, 1)").bind(projectId, minute);
 const column = async (sql: string, ...args: string[]) =>
@@ -70,6 +76,7 @@ describe("daily purge", () => {
       { table: "events", deleted: 2, done: true },
       { table: "event_counters", deleted: 1, done: true },
       { table: "rate_limits", deleted: 4, done: true },
+      { table: "issues", deleted: 0, done: true },
     ]);
     expect(await column("SELECT id FROM events")).toEqual(["evt_kept"]);
     expect(await column("SELECT fingerprint FROM event_counters")).toEqual(["kept"]);
@@ -82,28 +89,37 @@ describe("daily purge", () => {
     ]);
   });
 
+  it(`deletes issues not seen for ${ISSUE_RETENTION_DAYS} days`, async () => {
+    expect(ISSUE_RETENTION_DAYS).toBe(90);
+    await env.DB.batch([insertIssue(project.id, "iss_old", ago(91)), insertIssue(project.id, "iss_kept", ago(89))]);
+    const run = await purgeExpired(env.DB, NOW);
+    expect(run.steps.find((s) => s.table === "issues")).toEqual({ table: "issues", deleted: 1, done: true });
+    expect(await column("SELECT id FROM issues")).toEqual(["iss_kept"]);
+  });
+
   it("is a list of (table, time column, retention) steps", () => {
     expect(PURGE_STEPS.map((s) => [s.table, s.days])).toEqual([
       ["events", EVENT_RETENTION_DAYS],
       ["event_counters", COUNTER_RETENTION_DAYS],
       ["rate_limits", RATE_LIMIT_RETENTION_DAYS],
+      ["issues", ISSUE_RETENTION_DAYS],
     ]);
   });
 
   it("deletes in bounded chunks; what is left is deleted on the next runs", async () => {
     await env.DB.batch(Array.from({ length: 5 }, (_, i) => insertEvent(project.id, `evt_${i}`, ago(20 + i))));
-    const limits = { chunkRows: 2, maxChunks: 3 }; // one chunk per step and run
+    const limits = { chunkRows: 2, maxChunks: 4 }; // one chunk per step and run
     const m = meteredDb();
     expect((await purgeExpired(m.db, NOW, PURGE_STEPS, limits)).steps[0]).toEqual({ table: "events", deleted: 2, done: false });
-    expect(m.statements()).toBe(3);
+    expect(m.statements()).toBe(4);
     expect((await purgeExpired(env.DB, NOW, PURGE_STEPS, limits)).steps[0]).toEqual({ table: "events", deleted: 2, done: false });
     expect((await purgeExpired(env.DB, NOW, PURGE_STEPS, limits)).steps[0]).toEqual({ table: "events", deleted: 1, done: true });
     expect(await column("SELECT COUNT(*) FROM events")).toEqual([0]);
   });
 
-  it("a default run stays inside the Workers Free limits: at most 30 D1 queries of at most 1000 rows, 20000 rows written", async () => {
+  it("a default run stays inside the Workers Free limits: at most 40 D1 queries of at most 1000 rows, 20000 rows written", async () => {
     expect(PURGE_CHUNK_ROWS).toBe(1000);
-    expect(PURGE_MAX_CHUNKS_PER_RUN).toBe(30);
+    expect(PURGE_MAX_CHUNKS_PER_RUN).toBe(40);
     expect(PURGE_MAX_ROWS_WRITTEN_PER_RUN).toBe(20000);
     // 2500 expired events: three chunks for events, one (empty) for each other table.
     await env.DB.prepare(
@@ -116,7 +132,7 @@ describe("daily purge", () => {
     const m = meteredDb();
     const run = await purgeExpired(m.db, NOW);
     expect(run.steps[0]).toEqual({ table: "events", deleted: 2500, done: true });
-    expect(m.statements()).toBe(5);
+    expect(m.statements()).toBe(6);
     expect(m.statements()).toBeLessThanOrEqual(PURGE_MAX_CHUNKS_PER_RUN);
     expect(run.rows_written).toBeGreaterThanOrEqual(2500);
     expect(run.rows_written).toBeLessThanOrEqual(PURGE_MAX_ROWS_WRITTEN_PER_RUN);
@@ -139,6 +155,7 @@ describe("daily purge", () => {
       { table: "events", deleted: 15, done: false },
       { table: "event_counters", deleted: 0, done: false },
       { table: "rate_limits", deleted: 0, done: false },
+      { table: "issues", deleted: 0, done: false },
     ]);
     const second = await purgeExpired(env.DB, NOW, PURGE_STEPS, limits);
     expect(second.steps[0]).toEqual({ table: "events", deleted: 15, done: false });
@@ -147,6 +164,7 @@ describe("daily purge", () => {
       { table: "events", deleted: 0, done: true },
       { table: "event_counters", deleted: 3, done: true },
       { table: "rate_limits", deleted: 1, done: true },
+      { table: "issues", deleted: 0, done: true },
     ]);
     expect(await column("SELECT COUNT(*) FROM events")).toEqual([0]);
   });
@@ -160,7 +178,8 @@ describe("daily purge", () => {
     expect(plans[0]).toContain("events_project_time");
     expect(plans[1]).toContain("event_counters_project_hour");
     expect(plans[2]).toContain("sqlite_autoindex_rate_limits_1");
-    for (const plan of plans) expect(plan).not.toMatch(/SCAN (events|event_counters|rate_limits|t)\b(?! USING)/);
+    expect(plans[3]).toContain("issues_project_last_seen");
+    for (const plan of plans) expect(plan).not.toMatch(/SCAN (events|event_counters|rate_limits|issues|t)\b(?! USING)/);
   });
 
   it("the daily cron runs the purge and logs one line with rows_written and each step's done flag", async () => {
@@ -179,6 +198,7 @@ describe("daily purge", () => {
         { table: "events", deleted: 1, done: true },
         { table: "event_counters", deleted: 0, done: true },
         { table: "rate_limits", deleted: 0, done: true },
+        { table: "issues", deleted: 0, done: true },
       ],
     });
   });

@@ -1,6 +1,7 @@
 import {
   COUNTER_RETENTION_DAYS,
   EVENT_RETENTION_DAYS,
+  ISSUE_RETENTION_DAYS,
   PURGE_CHUNK_ROWS,
   PURGE_MAX_CHUNKS_PER_RUN,
   PURGE_MAX_ROWS_WRITTEN_PER_RUN,
@@ -25,6 +26,8 @@ export const PURGE_STEPS: readonly PurgeStep[] = [
   // Minute rows are 'YYYY-MM-DDTHH:MM'; day rows and markers 'day:YYYY-MM-DD[:...]' compare by their date. A project
   // keeps a handful of these rows, all read through the primary key's project_id prefix.
   { table: "rate_limits", time: "CASE WHEN t.minute >= 'day:' THEN substr(t.minute, 5) ELSE t.minute END", days: RATE_LIMIT_RETENTION_DAYS },
+  // An issue goes once nothing has hit it for the retention window; read through issues_project_last_seen.
+  { table: "issues", time: "t.last_seen", days: ISSUE_RETENTION_DAYS },
 ];
 
 /**
