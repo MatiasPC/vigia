@@ -6,6 +6,7 @@ import {
   EventIn,
   EventsQuery,
   GroupsQuery,
+  IssuesQuery,
   ProjectCreate,
   ProjectPatch,
   TokenCreate,
@@ -248,11 +249,27 @@ export function buildOpenApi(baseUrl: string): Json {
           responses: { "200": ok("The event."), ...COMMON_ERRORS, ...NOT_FOUND },
         },
       },
+      "/api/v1/issues": {
+        get: {
+          summary: "Issues: one per distinct error (fingerprint), with status, severity, window counts, is_new, is_regression and any live claim. Start here to triage.",
+          security: agent,
+          parameters: queryParams(IssuesQuery),
+          responses: { "200": ok("{window, issues:[...]}"), ...COMMON_ERRORS, ...VALIDATION },
+        },
+      },
+      "/api/v1/issues/{id}": {
+        get: {
+          summary: "One issue with everything needed to work on it: releases, regressions, component catalog entry, latest event (or stored sample), 14-day trend, monitors and next_steps.",
+          security: agent,
+          parameters: [{ name: "id", in: "path", required: true, description: "Issue id from list_issues.", schema: { type: "string" } }],
+          responses: { "200": ok("The issue context pack."), ...COMMON_ERRORS, "404": errorResponse("issue_not_found: no issue with that id.") },
+        },
+      },
       "/mcp": {
         post: {
           summary: "MCP (Model Context Protocol) endpoint, Streamable HTTP, stateless. Not a REST resource: connect an MCP client with the agent token.",
           description:
-            "Tools: get_integration_guide, list_projects, get_project, create_project, create_ingest_token, upsert_components, list_events, get_event, list_event_groups, send_test_event. A session opened with AGENT_READ_TOKEN lists only list_projects, get_project, list_events, list_event_groups, get_event and get_integration_guide. Register with: claude mcp add --transport http vigia <hub>/mcp --header \"Authorization: Bearer <AGENT_TOKEN>\".",
+            "Tools: get_integration_guide, list_projects, get_project, create_project, create_ingest_token, upsert_components, list_issues, get_issue, list_events, get_event, list_event_groups, send_test_event. A session opened with AGENT_READ_TOKEN lists only list_projects, get_project, list_issues, get_issue, list_events, list_event_groups, get_event and get_integration_guide. Register with: claude mcp add --transport http vigia <hub>/mcp --header \"Authorization: Bearer <AGENT_TOKEN>\".",
           security: agent,
           requestBody: { required: true, content: { "application/json": { schema: { type: "object", description: "JSON-RPC 2.0 message." } } } },
           responses: { "200": ok("JSON-RPC response (JSON or SSE)."), ...COMMON_ERRORS },

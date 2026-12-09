@@ -59,6 +59,8 @@ describe("agent-facing docs", () => {
         "/api/v1/events",
         "/api/v1/events/groups",
         "/api/v1/events/{id}",
+        "/api/v1/issues",
+        "/api/v1/issues/{id}",
         "/mcp",
         "/health",
         "/",
@@ -68,6 +70,8 @@ describe("agent-facing docs", () => {
         "/api/v1/openapi.json",
       ]),
     );
+    expect(doc.paths["/api/v1/issues/{id}"].get.responses["404"].description).toContain("issue_not_found");
+    expect(doc.paths["/api/v1/issues"].get.security).toEqual(doc.paths["/api/v1/events/groups"].get.security);
     expect(doc.paths["/api/v1/events"].post.security).toEqual([{ ingestAuth: [] }]);
     expect(doc.paths["/llms.txt"].get.security).toEqual([]);
     expect(doc.components.securitySchemes.bearerAuth).toMatchObject({ type: "http", scheme: "bearer" });
@@ -94,6 +98,8 @@ describe("agent-facing docs", () => {
       "rate_limited",
       "daily_budget_exceeded",
       "test_event_not_stored",
+      "/api/v1/issues",
+      "list_issues",
       UNTRUSTED_EVENT_TEXT,
     ])
       expect(txt).toContain(s);
@@ -112,7 +118,8 @@ describe("agent-facing docs", () => {
     expect(text).toBe(await (await api("/integrate.md")).text());
     const { tools } = await client.listTools();
     expect(client.getInstructions()).toContain(UNTRUSTED_EVENT_TEXT);
-    for (const name of ["list_events", "get_event", "list_event_groups"]) expect(tools.find((t) => t.name === name)!.description).toContain(UNTRUSTED_EVENT_TEXT);
+    for (const name of ["list_events", "get_event", "list_event_groups", "list_issues", "get_issue"]) expect(tools.find((t) => t.name === name)!.description).toContain(UNTRUSTED_EVENT_TEXT);
+    for (const name of ["list_events", "get_event", "list_event_groups"]) expect(tools.find((t) => t.name === name)!.description).toMatch(/^To triage, start with list_issues\. /);
     const create = tools.find((t) => t.name === "create_project")!;
     expect(create.description).toMatch(/slug/i);
     expect(JSON.stringify(tools.find((t) => t.name === "list_events")!.inputSchema)).toContain("24h");

@@ -13,14 +13,16 @@ const ALL_TOOLS = [
   "create_project",
   "get_event",
   "get_integration_guide",
+  "get_issue",
   "get_project",
   "list_event_groups",
   "list_events",
+  "list_issues",
   "list_projects",
   "send_test_event",
   "upsert_components",
 ];
-const READ_TOOL_NAMES = ["get_event", "get_integration_guide", "get_project", "list_event_groups", "list_events", "list_projects"];
+const READ_TOOL_NAMES = ["get_event", "get_integration_guide", "get_issue", "get_project", "list_event_groups", "list_events", "list_issues", "list_projects"];
 
 async function connect(token = AGENT_TOKEN, fetchImpl: (req: Request) => Response | Promise<Response> = (req) => exports.default.fetch(req)): Promise<Client> {
   const transport = new StreamableHTTPClientTransport(new URL("https://vigia.test/mcp"), {
@@ -55,6 +57,31 @@ describe("MCP server", () => {
     // Procedures live in the guide, not in text every session loads into its system prompt.
     const { tools } = await client.listTools();
     for (const t of tools) expect(instructions).not.toContain(t.name);
+  });
+
+  it("list_issues and get_issue mirror REST", async () => {
+    const admin = await connect();
+    const created = JSON.parse(textOf(await admin.callTool({ name: "create_project", arguments: { slug: "adp", name: "ADP CRM" } })));
+    const seeded = await api("/api/v1/events", {
+      method: "POST",
+      token: created.ingest_token.token,
+      body: { service: "bot", component: "send", type: "error", message: "boom" },
+    });
+    expect(seeded.status).toBe(202);
+
+    const rest = (await (await api("/api/v1/issues?since=1h", { token: AGENT_TOKEN })).json()) as any;
+    expect(rest.issues).toHaveLength(1);
+    for (const client of [admin, await connect(READ_TOKEN)]) {
+      const mcp = JSON.parse(textOf(await client.callTool({ name: "list_issues", arguments: { since: "1h" } })));
+      expect(mcp.issues).toEqual(rest.issues);
+      const id = rest.issues[0].id;
+      const restOne = await (await api(`/api/v1/issues/${id}`, { token: AGENT_TOKEN })).json();
+      const mcpOne = JSON.parse(textOf(await client.callTool({ name: "get_issue", arguments: { id } })));
+      expect(mcpOne).toEqual(restOne);
+    }
+    const missing = await admin.callTool({ name: "get_issue", arguments: { id: "iss_nope" } });
+    expect(missing.isError).toBe(true);
+    expect(textOf(missing)).toContain("issue_not_found");
   });
 
   it("get_integration_guide matches /integrate.md", async () => {

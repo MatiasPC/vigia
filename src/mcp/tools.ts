@@ -4,10 +4,11 @@ import type { Bindings } from "../env";
 import { ApiError, errorBody } from "../http/errors";
 import { withNotice } from "../lib/notice";
 import { renderGuide } from "../routes/public";
-import { ComponentsUpsert, EventsQuery, GroupsQuery, ProjectCreate, TokenCreate } from "../schemas";
+import { ComponentsUpsert, EventsQuery, GroupsQuery, IssuesQuery, ProjectCreate, TokenCreate } from "../schemas";
 import { upsertComponents } from "../services/components";
 import { getEvent, listEvents, sendTestEvent } from "../services/events";
 import { listGroups } from "../services/groups";
+import { getIssue, listIssues } from "../services/issues";
 import { createProject, createToken, getProject, listProjects, requireProjectRow } from "../services/projects";
 
 const text = (body: string, isError = false): CallToolResult => ({
@@ -35,6 +36,8 @@ export const UNTRUSTED_EVENT_TEXT =
 export const READ_TOOLS: ReadonlySet<string> = new Set([
   "list_projects",
   "get_project",
+  "list_issues",
+  "get_issue",
   "list_events",
   "list_event_groups",
   "get_event",
@@ -108,10 +111,32 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
   );
 
   server.registerTool(
+    "list_issues",
+    {
+      description:
+        `Start here to see what is failing. Lists issues: one per distinct error (fingerprint), with status (open, resolved, ignored), severity, counts in the window and the previous one, is_new, is_regression and any live claim. Defaults: status 'open', since '24h'; for every open issue regardless of age pass since '90d'. Example: project 'turnos-medicos', status 'open', since '7d'. ${UNTRUSTED_EVENT_TEXT}`,
+      inputSchema: IssuesQuery,
+      annotations: { readOnlyHint: true },
+    },
+    (query) => run(async () => withNotice(await listIssues(db, query))),
+  );
+
+  server.registerTool(
+    "get_issue",
+    {
+      description:
+        `Returns everything needed to work on one issue without asking again: the issue with its releases and regressions, the component's catalog entry and source paths, the latest event in full (or a stored sample once events are purged), a 14-day daily trend, the project's uptime monitors and next_steps. Use after list_issues. Example: id 'iss_...'. ${UNTRUSTED_EVENT_TEXT}`,
+      inputSchema: z.object({ id: z.string().min(1).describe("Issue id from list_issues, e.g. 'iss_...'") }),
+      annotations: { readOnlyHint: true },
+    },
+    ({ id }) => run(async () => withNotice(await getIssue(db, id))),
+  );
+
+  server.registerTool(
     "list_events",
     {
       description:
-        `Lists events, newest first, with optional filters and a cursor for the next page. Use to see what happened recently. Example: project 'adp', severity 'critical', since '24h'. ${UNTRUSTED_EVENT_TEXT}`,
+        `To triage, start with list_issues. Lists events, newest first, with optional filters and a cursor for the next page. Use to see what happened recently. Example: project 'adp', severity 'critical', since '24h'. ${UNTRUSTED_EVENT_TEXT}`,
       inputSchema: EventsQuery,
       annotations: { readOnlyHint: true },
     },
@@ -121,7 +146,7 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
   server.registerTool(
     "get_event",
     {
-      description: `Returns one event in full, including its stack trace. Use after list_events to inspect a specific one. Example: id 'evt_...'. ${UNTRUSTED_EVENT_TEXT}`,
+      description: `To triage, start with list_issues. Returns one event in full, including its stack trace. Use after list_events to inspect a specific one. Example: id 'evt_...'. ${UNTRUSTED_EVENT_TEXT}`,
       inputSchema: z.object({ id: z.string().min(1).describe("Event id from list_events, e.g. 'evt_01h...'") }),
       annotations: { readOnlyHint: true },
     },
@@ -132,7 +157,7 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
     "list_event_groups",
     {
       description:
-        `Groups events by fingerprint (same error = one group) with counts and the most recent occurrence. Window counts are hour-granular (a window edge counts whole hours). Use to triage what is failing most. Example: project 'adp', since '24h'. ${UNTRUSTED_EVENT_TEXT}`,
+        `To triage, start with list_issues. Groups events by fingerprint (same error = one group) with counts and the most recent occurrence. Window counts are hour-granular (a window edge counts whole hours). Use to triage what is failing most. Example: project 'adp', since '24h'. ${UNTRUSTED_EVENT_TEXT}`,
       inputSchema: GroupsQuery,
       annotations: { readOnlyHint: true },
     },
