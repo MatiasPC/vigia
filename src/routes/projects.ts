@@ -6,6 +6,7 @@ import { fromZod } from "../http/errors";
 import { withNotice } from "../lib/notice";
 import { ComponentKey, ComponentsUpsert, ProjectCreate, ProjectPatch, TokenCreate } from "../schemas";
 import { sendTestEvent } from "../services/events";
+import { hubDailyEvents } from "../services/hub-budget";
 import { deleteComponent, listComponents, upsertComponents } from "../services/components";
 import {
   createProject,
@@ -63,5 +64,5 @@ projectRoutes.delete("/:slug/components", async (c) => {
 
 projectRoutes.post("/:slug/test-event", async (c) => {
   const project = await requireProjectRow(c.env.DB, c.req.param("slug"));
-  return c.json(await sendTestEvent(c.env.DB, project), 201);
+  return c.json(await sendTestEvent(c.env.DB, project, { hubBudget: hubDailyEvents(c.env) }), 201);
 });

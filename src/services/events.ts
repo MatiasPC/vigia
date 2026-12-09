@@ -151,12 +151,15 @@ export async function latestEventByFingerprint(db: D1Database, fingerprint: stri
   return row ? toFull(row) : null;
 }
 
+/** `hubBudget`: the hub's daily event budget (callers pass hubDailyEvents(env); default HUB_DAILY_EVENTS_DEFAULT). */
 export async function sendTestEvent(
   db: D1Database,
   project: ProjectRow,
+  { hubBudget }: { hubBudget?: number } = {},
 ): Promise<{ event_id: string; ref: string; fingerprint: string }> {
   const event = { service: RESERVED_SERVICE, component: "connection-test", type: "log", severity: "info", message: "Vigía connection test", environment: "test" };
-  const result = await ingestEvents(db, project, "test-event", event, new Date(), { hub: true });
+  // No onAlerts: test events are info and never alert (a hub_budget refusal here is reported by real traffic too).
+  const result = await ingestEvents(db, project, "test-event", event, new Date(), { hub: true, hubBudget });
   const id = result.ids[0];
   if (!id) {
     throw new ApiError(

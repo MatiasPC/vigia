@@ -8,6 +8,7 @@ import { ComponentsUpsert, EventsQuery, GroupsQuery, IssuesQuery, ProjectCreate,
 import { upsertComponents } from "../services/components";
 import { getEvent, listEvents, sendTestEvent } from "../services/events";
 import { listGroups } from "../services/groups";
+import { hubDailyEvents } from "../services/hub-budget";
 import { getIssue, listIssues } from "../services/issues";
 import { createProject, createToken, getProject, listProjects, requireProjectRow } from "../services/projects";
 
@@ -172,6 +173,6 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
       inputSchema: z.object({ slug }),
     },
     ({ slug }) =>
-      run(async () => sendTestEvent(db, await requireProjectRow(db, slug))),
+      run(async () => sendTestEvent(db, await requireProjectRow(db, slug), { hubBudget: hubDailyEvents(env) })),
   );
 }

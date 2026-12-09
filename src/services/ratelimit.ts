@@ -106,6 +106,10 @@ export async function consumeRateLimit(
     // Counts the events toward the hub's day only if the insert above went through: changes() is the row count of
     // the batch's previous statement (0 when its WHERE refused). hub_usage is untouched until here, so the hub
     // condition re-checked on it is the very one the insert saw.
+    // WARNING: this must stay the statement right after the project insert. Never put a statement between the two:
+    // changes() would then report that statement instead. If changes() ever misreports, the two directions differ:
+    // overcounting (a refused request counted) only leaves the hub's counter conservative, but undercounting (an
+    // accepted request not counted) lets accepted events pass the hub budget unseen.
     db
       .prepare(
         `INSERT INTO hub_usage (day, key, count)

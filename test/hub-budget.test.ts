@@ -4,6 +4,7 @@ import { HUB_DAILY_EVENTS_DEFAULT, PURGE_MAX_ROWS_WRITTEN_PER_RUN, RATE_LIMIT_PE
 import type { Bindings, ProjectRow } from "../src/env";
 import { ApiError } from "../src/http/errors";
 import type { PendingAlert } from "../src/services/alerts";
+import { sendTestEvent } from "../src/services/events";
 import { hubDailyEvents } from "../src/services/hub-budget";
 import { ingestEvents } from "../src/services/ingest";
 import { consumeRateLimit } from "../src/services/ratelimit";
@@ -60,13 +61,23 @@ describe("global hub budget", () => {
   it("a refused request writes nothing to hub_usage", async () => {
     const T = new Date("2026-12-02T10:00:00.000Z");
     const opts = { hubBudget: 3 };
-    await ingestEvents(env.DB, a, "t", [ok, ok, ok], T, opts);
-    expect((await refusal(ingestEvents(env.DB, a, "t", ok, T, opts))).code).toBe("hub_budget_exceeded"); // claims `over`
+    // 2 of 3 used: the day is not full, so refusals are never answered by the per-isolate memory; they reach D1.
+    await ingestEvents(env.DB, a, "t", [ok, ok], T, opts);
+    expect((await refusal(ingestEvents(env.DB, a, "t", [ok, ok], T, opts))).code).toBe("hub_budget_exceeded"); // claims `over`
     const m = meteredDb();
-    expect((await refusal(ingestEvents(m.db, b, "t", ok, T, opts))).code).toBe("hub_budget_exceeded");
+    expect((await refusal(ingestEvents(m.db, b, "t", [ok, ok], T, opts))).code).toBe("hub_budget_exceeded");
+    expect(m.statements()).toBeGreaterThan(0); // answered by D1, not the memo
     expect(m.rowsWritten()).toBe(0);
-    expect(await hubCount("2026-12-02")).toBe(3);
+    expect(await hubCount("2026-12-02")).toBe(2);
     expect(await hubCount("2026-12-02", "over")).not.toBeNull();
+  });
+
+  it("requests accepted in the same minute add up in the hub's day row", async () => {
+    const T = new Date("2026-12-02T11:00:10.000Z");
+    expect((await ingestEvents(env.DB, a, "t", [ok, ok], T)).accepted).toBe(2); // inserts the row
+    expect((await ingestEvents(env.DB, a, "t", [ok, ok, ok], new Date("2026-12-02T11:00:20.000Z"))).accepted).toBe(3); // DO UPDATE
+    expect((await ingestEvents(env.DB, b, "t", ok, new Date("2026-12-02T11:00:30.000Z"))).accepted).toBe(1);
+    expect(await hubCount("2026-12-02")).toBe(6);
   });
 
   it("a batch too big for what is left is refused, but a smaller one still fits (no write either way)", async () => {
@@ -125,6 +136,17 @@ describe("global hub budget", () => {
     expect(e.headers).toEqual({ "retry-after": "30" });
     expect((await ingestEvents(env.DB, a, "t", ok, new Date("2026-12-10T00:00:10.000Z"), opts)).accepted).toBe(1);
     expect(await hubCount("2026-12-10")).toBe(1);
+  });
+
+  it("the test event is checked against the budget it is given", async () => {
+    const now = new Date();
+    const day = now.toISOString().slice(0, 10);
+    // Budgets above any this file fills (the memory of a full day outlives resetDb, and "keys by UTC day" may be today).
+    await env.DB.prepare("INSERT INTO hub_usage (day, key, count) VALUES (?, 'events', 1000)").bind(day).run();
+    const e = await refusal(sendTestEvent(env.DB, a, { hubBudget: 1000 }));
+    expect(e.code).toBe("hub_budget_exceeded");
+    expect((await sendTestEvent(env.DB, a, { hubBudget: 1001 })).event_id).toMatch(/^evt_/);
+    expect(await hubCount(day)).toBe(1001);
   });
 
   it("the route reads HUB_DAILY_EVENTS from env", () => {
