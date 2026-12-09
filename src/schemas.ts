@@ -174,3 +174,25 @@ export const GroupsQuery = z.object({
   limit: limitSchema(100, 20),
 });
 export type GroupsQueryInput = z.infer<typeof GroupsQuery>;
+
+export const IssuesQuery = z.object({
+  project: optStr("project", "?project=adp", "Only this project, by slug, e.g. 'adp'. Omit to search all projects."),
+  status: z
+    .enum(["open", "resolved", "ignored", "all"], { error: "status must be one of open, resolved, ignored, all, e.g. ?status=open" })
+    .describe("Only issues in this status, or 'all'. Defaults to 'open'.")
+    .optional(),
+  service: optStr("service", "?service=bot", "Only this service (layer), e.g. 'web', 'api', 'bot'."),
+  component: optStr("component", "?component=whatsapp-send", "Only this component, e.g. 'whatsapp-send'. Usually combined with service."),
+  environment: optStr("environment", "?environment=production", "Only this environment, e.g. 'production' or 'preview'."),
+  since: optStr(
+    "since",
+    "?since=24h or ?since=2026-10-20T00:00:00Z",
+    "Only issues seen since then; the counts cover the window from then until now. Relative ('30m', '24h', '7d') or an ISO-8601 timestamp. Defaults to '24h'. A window is at most 90d.",
+  ),
+  sort: z
+    .enum(["last_seen", "count", "first_seen"], { error: "sort must be one of last_seen, count, first_seen, e.g. ?sort=count" })
+    .describe("Order: 'last_seen' (default, newest activity first), 'count' (most events in the window first) or 'first_seen' (newest issue first).")
+    .optional(),
+  limit: limitSchema(100, 20),
+});
+export type IssuesQueryInput = z.infer<typeof IssuesQuery>;
