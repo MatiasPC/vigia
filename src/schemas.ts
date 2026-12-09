@@ -216,7 +216,20 @@ export const WebhookCreate = z.object({
 });
 
 export const MonitorInput = z.object({
-  url: httpUrl("url").max(2000).describe("The http(s) URL the hub checks, e.g. 'https://shop.example.com/health'."),
+  url: httpUrl("url")
+    .max(2000)
+    .refine(
+      (u) => {
+        try {
+          const parsed = new URL(u);
+          return parsed.username === "" && parsed.password === "";
+        } catch {
+          return false;
+        }
+      },
+      { error: "url must not contain credentials (user:password@): they would be readable with the read-only token" },
+    )
+    .describe("The http(s) URL the hub checks, e.g. 'https://shop.example.com/health'."),
   interval_minutes: z
     .literal([...MONITOR_INTERVALS], { error: `interval_minutes must be one of ${MONITOR_INTERVALS.join(", ")}` })
     .describe(`Minutes between checks: ${MONITOR_INTERVALS.join(", ")}. Default ${MONITOR_DEFAULT_INTERVAL}.`)

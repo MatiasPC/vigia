@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AGENT_TOKEN, READ_TOKEN, api, resetDb } from "./helpers";
 import { isDue, minuteLoads, pickSlot } from "../src/services/monitors";
 
@@ -64,6 +64,45 @@ describe("monitors", () => {
     // the name is normalized like components: lowercased
     expect((await put("Web-Home", ok)).status).toBe(201);
     expect((await (await list()).json<any>()).monitors.map((m: any) => m.name)).toContain("web-home");
+  });
+
+  it("refuses credentials in the url", async () => {
+    for (const url of ["https://user:pass@x.example.com/", "https://user@x.example.com/", "http://:secret@x.example.com"]) {
+      const res = await put("m1", { url });
+      expect(res.status, url).toBe(422);
+      expect((await res.json<any>()).error.field).toBe("url");
+    }
+    expect((await put("m1", { url: "https://x.example.com/a@b" })).status).toBe(201);
+  });
+
+  it("resets state when the url changes or a disabled monitor returns", async () => {
+    await put("m1", { url: "https://x.example.com" });
+    const down = () => env.DB.prepare("UPDATE monitors SET state = 'down', suspect_at = '2026-12-01T00:00:00.000Z', last_error = 'timeout'");
+    await down().run();
+    await put("m1", { url: "https://x.example.com", interval_minutes: 15 });
+    expect(await env.DB.prepare("SELECT state, last_error FROM monitors").first()).toEqual({ state: "down", last_error: "timeout" });
+    await put("m1", { url: "https://y.example.com" });
+    expect(await env.DB.prepare("SELECT state, suspect_at, last_error FROM monitors").first()).toEqual({ state: "unknown", suspect_at: null, last_error: null });
+    await down().run();
+    await env.DB.prepare("UPDATE monitors SET disabled_at = '2026-12-02T00:00:00.000Z'").run();
+    await put("m1", { url: "https://y.example.com" });
+    expect(await env.DB.prepare("SELECT state, disabled_at FROM monitors").first()).toEqual({ state: "unknown", disabled_at: null });
+  });
+
+  it("maps a lost same-name create race to 409 monitor_conflict", async () => {
+    const real = env.DB.prepare.bind(env.DB);
+    let raced = false;
+    const spy = vi.spyOn(env.DB, "prepare").mockImplementation((q: string) => {
+      if (!raced && q.startsWith("INSERT INTO monitors")) {
+        raced = true;
+        throw new Error("D1_ERROR: UNIQUE constraint failed: monitors.project_id, monitors.name: SQLITE_CONSTRAINT");
+      }
+      return real(q);
+    });
+    const res = await put("m1", { url: "https://x.example.com" });
+    spy.mockRestore();
+    expect(res.status).toBe(409);
+    expect((await res.json<any>()).error).toMatchObject({ code: "monitor_conflict" });
   });
 
   it("spreads slots: 15 monitors at 15 min use 15 different minutes", async () => {

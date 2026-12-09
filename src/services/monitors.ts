@@ -101,6 +101,11 @@ export async function listMonitors(db: D1Database, slug?: string): Promise<Monit
   return results.map(({ project_slug, ...row }) => view(row, project_slug, byMonitor.get(row.id) ?? []));
 }
 
+/**
+ * Capacity is best effort: the read of the current load and the write are not atomic, so two concurrent PUTs can pick
+ * the same slot and a minute can briefly hold more than MONITORS_PER_MINUTE monitors. The cron pass caps each pass
+ * itself, so an overshoot only defers checks.
+ */
 export async function upsertMonitor(
   db: D1Database,
   slug: string,
@@ -138,17 +143,33 @@ export async function upsertMonitor(
 
   const now = new Date().toISOString();
   if (existing) {
+    // A new url or a re-enabled monitor starts over: a stale down state of the old target must not carry over.
+    const reset = input.url !== existing.url || existing.disabled_at !== null;
     await db
-      .prepare("UPDATE monitors SET url = ?, interval_minutes = ?, slot = ?, expect_status = ?, timeout_ms = ?, disabled_at = NULL WHERE id = ?")
+      .prepare(
+        `UPDATE monitors SET url = ?, interval_minutes = ?, slot = ?, expect_status = ?, timeout_ms = ?, disabled_at = NULL${
+          reset ? ", state = 'unknown', suspect_at = NULL, last_error = NULL" : ""
+        } WHERE id = ?`,
+      )
       .bind(input.url, interval, slot, expect, timeout, existing.id)
       .run();
   } else {
-    await db
-      .prepare(
-        "INSERT INTO monitors (id, project_id, name, url, interval_minutes, slot, expect_status, timeout_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      )
-      .bind(newId("mon"), project.id, name, input.url, interval, slot, expect, timeout, now)
-      .run();
+    try {
+      await db
+        .prepare(
+          "INSERT INTO monitors (id, project_id, name, url, interval_minutes, slot, expect_status, timeout_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(newId("mon"), project.id, name, input.url, interval, slot, expect, timeout, now)
+        .run();
+    } catch (err) {
+      // A concurrent PUT of the same name won the race (UNIQUE (project_id, name)).
+      if (/UNIQUE/i.test(String(err instanceof Error ? `${err.message} ${err.cause ?? ""}` : err))) {
+        throw new ApiError(409, "monitor_conflict", `Monitor '${clip(name)}' was created at the same time by another request.`, {
+          hint: "Retry the same PUT: it will update the existing monitor.",
+        });
+      }
+      throw err;
+    }
   }
   const monitor = (await listMonitors(db, slug)).find((m) => m.name === name)!;
   return { monitor, created: !existing };
