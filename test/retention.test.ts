@@ -111,13 +111,13 @@ describe("daily purge", () => {
     const limits = { chunkRows: 2, maxChunks: 4 }; // one chunk per step and run
     const m = meteredDb();
     expect((await purgeExpired(m.db, NOW, PURGE_STEPS, limits)).steps[0]).toEqual({ table: "events", deleted: 2, done: false });
-    expect(m.statements()).toBe(1 + 4); // the hub_usage DELETE, then one chunk per step
+    expect(m.statements()).toBe(2 + 4); // the hub_usage and alert_counters DELETEs, then one chunk per step
     expect((await purgeExpired(env.DB, NOW, PURGE_STEPS, limits)).steps[0]).toEqual({ table: "events", deleted: 2, done: false });
     expect((await purgeExpired(env.DB, NOW, PURGE_STEPS, limits)).steps[0]).toEqual({ table: "events", deleted: 1, done: true });
     expect(await column("SELECT COUNT(*) FROM events")).toEqual([0]);
   });
 
-  it("a default run stays inside the Workers Free limits: at most 40 chunks of at most 1000 rows (plus the hub_usage DELETE), 20000 rows written", async () => {
+  it("a default run stays inside the Workers Free limits: at most 40 chunks of at most 1000 rows (plus the hub_usage and alert_counters DELETEs), 20000 rows written", async () => {
     expect(PURGE_CHUNK_ROWS).toBe(1000);
     expect(PURGE_MAX_CHUNKS_PER_RUN).toBe(40);
     expect(PURGE_MAX_ROWS_WRITTEN_PER_RUN).toBe(20000);
@@ -132,8 +132,8 @@ describe("daily purge", () => {
     const m = meteredDb();
     const run = await purgeExpired(m.db, NOW);
     expect(run.steps[0]).toEqual({ table: "events", deleted: 2500, done: true });
-    expect(m.statements()).toBe(1 + 6); // the hub_usage DELETE, then the chunks
-    expect(m.statements()).toBeLessThanOrEqual(1 + PURGE_MAX_CHUNKS_PER_RUN);
+    expect(m.statements()).toBe(2 + 6); // the hub_usage and alert_counters DELETEs, then the chunks
+    expect(m.statements()).toBeLessThanOrEqual(2 + PURGE_MAX_CHUNKS_PER_RUN);
     expect(run.rows_written).toBeGreaterThanOrEqual(2500);
     expect(run.rows_written).toBeLessThanOrEqual(PURGE_MAX_ROWS_WRITTEN_PER_RUN);
   });
@@ -195,6 +195,7 @@ describe("daily purge", () => {
     expect(JSON.parse(line as string)).toEqual({
       rows_written: expect.any(Number),
       hub_usage_deleted: 0,
+      alert_counters_deleted: 0,
       steps: [
         { table: "events", deleted: 1, done: true },
         { table: "event_counters", deleted: 0, done: true },

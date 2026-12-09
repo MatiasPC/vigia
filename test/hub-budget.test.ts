@@ -227,7 +227,10 @@ describe("global hub budget", () => {
       expect(await issues(a)).toEqual([{ title: "fresh failure", event_count: 1 }].map((x) => expect.objectContaining(x)));
       expect(await eventRows(a)).toBe(0);
       const touches = onAlerts.mock.calls.flat(2).filter((x) => x.kind === "issue");
-      expect(touches).toEqual([{ kind: "issue", touch: expect.objectContaining({ isNew: true, eventCount: 1, source: "server" }) }]);
+      expect(touches).toEqual([
+        { kind: "issue", touch: expect.objectContaining({ service: "vigia", component: "ingest-budget", isNew: true }) }, // the day's budget alert
+        { kind: "issue", touch: expect.objectContaining({ isNew: true, eventCount: 1, source: "server" }) },
+      ]);
       expect(await hubCount("2026-12-11", "exceptions")).toBe(1);
       expect(await hubCount("2026-12-11")).toBeNull(); // no event counters
     });

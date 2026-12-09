@@ -239,13 +239,22 @@ function refusalError(limit: Extract<RateLimitDecision, { ok: false }>, hubBudge
 
 /**
  * The one critical event of the day saying a day budget ran out, so the refusals do not go unnoticed. It is stored even
- * when the project's stored-bytes budget is spent (at most two such rows a day per project).
+ * when the project's stored-bytes budget is spent (at most two such rows a day per project). Its issue touch goes to
+ * `onAlerts` marked new: the alert is raised once a day by construction, while its issue is new only the first time.
  */
-async function storeBudgetAlert(db: D1Database, project: ProjectRow, now: Date, kind: "day" | "browser_day"): Promise<void> {
+async function storeBudgetAlert(
+  db: D1Database,
+  project: ProjectRow,
+  now: Date,
+  kind: "day" | "browser_day",
+  onAlerts?: (alerts: PendingAlert[]) => void,
+): Promise<void> {
   const { component, message } = BUDGET_ALERTS[kind];
   const alert = EventIn.parse({ service: RESERVED_SERVICE, component, type: "log", severity: "critical", message });
+  const asNew =
+    onAlerts && ((alerts: PendingAlert[]) => onAlerts(alerts.map((a) => (a.kind === "issue" ? { ...a, touch: { ...a.touch, isNew: true } } : a))));
   try {
-    await storeEvents(db, project, [alert], now, { pastStorageCap: true, hubWritten: true });
+    await storeEvents(db, project, [alert], now, { pastStorageCap: true, hubWritten: true, onAlerts: asNew });
   } catch (err) {
     console.error("budget_alert_failed", err); // the 429 still goes out
   }
@@ -256,7 +265,10 @@ export interface IngestOptions {
   hub?: boolean;
   /** The hub's daily event budget, all projects together (the route passes hubDailyEvents(env)). */
   hubBudget?: number;
-  /** Receives the alerts this request raised, before it returns or throws (today: the hub budget running out). */
+  /**
+   * Receives the alerts this request raised, before it returns or throws: issue touches of accepted events, of new
+   * server errors opened past a limit and of the project's budget alert, and the hub budget running out.
+   */
   onAlerts?: (alerts: PendingAlert[]) => void;
 }
 
@@ -274,7 +286,7 @@ export async function ingestEvents(
   const events = received.map((e, i) => (browser[i] ? reduceBrowserEvent(e) : e));
   const limit = await consumeRateLimit(db, project.id, events.length, now, browser.filter(Boolean).length, hubBudget);
   if (!limit.ok) {
-    if (limit.firstOverBudget && (limit.limit === "day" || limit.limit === "browser_day")) await storeBudgetAlert(db, project, now, limit.limit);
+    if (limit.firstOverBudget && (limit.limit === "day" || limit.limit === "browser_day")) await storeBudgetAlert(db, project, now, limit.limit, onAlerts);
     // The hub's budget is no project's: its alert is handed to the caller (no event row: the hub is out of budget).
     if (limit.firstOverBudget && limit.limit === "hub_day") {
       onAlerts?.([{ kind: "hub_budget", day: now.toISOString().slice(0, 10), budget: hubBudget }]);

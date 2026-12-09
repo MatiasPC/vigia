@@ -1,4 +1,5 @@
 import {
+  ALERT_COUNTER_RETENTION_DAYS,
   COUNTER_RETENTION_DAYS,
   EVENT_RETENTION_DAYS,
   ISSUE_RETENTION_DAYS,
@@ -51,6 +52,8 @@ export interface PurgeRun {
   rows_written: number;
   /** hub_usage rows deleted (past days of the hub's budget; not a step: the table has no project_id). */
   hub_usage_deleted: number;
+  /** alert_counters rows deleted (the notifier's caps; keys start with their UTC date). */
+  alert_counters_deleted: number;
   steps: PurgeResult[];
 }
 
@@ -62,12 +65,19 @@ export interface PurgeRun {
 const HUB_USAGE_PURGE_SQL = "DELETE FROM hub_usage WHERE day < ?";
 
 /**
+ * Deletes the notifier's counters whose key ('YYYY-MM-DD|browser', 'YYYY-MM-DDTHH|issues') sorts before the
+ * ALERT_COUNTER_RETENTION_DAYS cutoff instant. A handful of rows per project and day, so one statement deletes them.
+ */
+const ALERT_COUNTERS_PURGE_SQL = "DELETE FROM alert_counters WHERE key < ?";
+
+/**
  * Deletes expired rows in chunks of `chunkRows`, giving each step an equal share of `maxChunks` DELETE statements
  * (at least one), and stops the run once D1 reports `maxRowsWritten` rows written, so a run never uses up the daily
  * row-write quota that ingest needs. A chunk asks for no more rows than the budget has left at the highest cost per
  * deleted row measured so far in the run (only a table costlier than any purged before it could overshoot, by less
  * than one chunk). Rows left over are deleted by the next runs. Statements run one at a time; each commits on its own.
- * Before the steps, one DELETE drops past days of hub_usage; its rows written count toward the run's.
+ * Before the steps, one DELETE drops past days of hub_usage and one old alert_counters rows; their rows written count
+ * toward the run's.
  */
 export async function purgeExpired(
   db: D1Database,
@@ -82,7 +92,9 @@ export async function purgeExpired(
   const share = Math.max(1, Math.floor(maxChunks / steps.length));
   const hubCutoff = new Date(now.getTime() - RATE_LIMIT_RETENTION_DAYS * 86_400_000).toISOString();
   const hub = (await db.prepare(HUB_USAGE_PURGE_SQL).bind(hubCutoff).run()).meta;
-  let written = hub.rows_written ?? 0;
+  const alertCutoff = new Date(now.getTime() - ALERT_COUNTER_RETENTION_DAYS * 86_400_000).toISOString();
+  const alerts = (await db.prepare(ALERT_COUNTERS_PURGE_SQL).bind(alertCutoff).run()).meta;
+  let written = (hub.rows_written ?? 0) + (alerts.rows_written ?? 0);
   let writesPerRow = 1; // measured: rows written per deleted row, the highest seen in this run
   const results: PurgeResult[] = [];
   for (const step of steps) {
@@ -101,5 +113,5 @@ export async function purgeExpired(
     }
     results.push({ table: step.table, deleted, done });
   }
-  return { rows_written: written, hub_usage_deleted: hub.changes ?? 0, steps: results };
+  return { rows_written: written, hub_usage_deleted: hub.changes ?? 0, alert_counters_deleted: alerts.changes ?? 0, steps: results };
 }

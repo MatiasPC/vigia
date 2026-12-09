@@ -80,7 +80,7 @@ export const RATE_LIMIT_RETENTION_DAYS = 2;
 export const STORED_BYTES_PER_PROJECT_PER_DAY = 4194304;
 // The purge deletes at most PURGE_CHUNK_ROWS rows per statement and runs at most PURGE_MAX_CHUNKS_PER_RUN statements
 // per run, shared equally by its steps (10 each with today's 4 steps: events, counters, rate limits, issues), plus one
-// DELETE of past hub_usage days. Workers Free allows 50 D1 queries per invocation.
+// DELETE of past hub_usage days and one of old alert_counters rows. Workers Free allows 50 D1 queries per invocation.
 export const PURGE_CHUNK_ROWS = 1000;
 export const PURGE_MAX_CHUNKS_PER_RUN = 40;
 // Issues not seen for this many days are purged (same horizon as the counters).
@@ -99,3 +99,18 @@ export const WEBHOOK_TIMEOUT_MS = 5000;
 export const WEBHOOK_RETRY_DELAY_MS = 2000;
 export const WEBHOOK_DELIVERIES_KEPT = 100;
 export const MAX_WEBHOOKS = 20;
+
+// Alert notifier (services/notify.ts). At most this many signed webhook POSTs per invocation (each may retry once);
+// past it, each webhook gets one digest, and webhooks past this many are logged as skipped.
+export const MAX_DELIVERIES_PER_INVOCATION = 5;
+// New browser issues alerted per project and UTC day; the next one becomes one notice, then silence.
+export const BROWSER_ALERTS_PER_DAY = 5;
+// Issue alerts (issue.new, issue.spike, the browser notice) per project and UTC hour; then one notice, then silence.
+export const ISSUE_ALERTS_PER_HOUR = 20;
+// An existing production issue spikes when its current UTC hour has at least SPIKE_MIN_COUNT events and at least
+// SPIKE_FACTOR times its hourly average over the previous 24 hours; at most once per issue and UTC day.
+export const SPIKE_MIN_COUNT = 5;
+export const SPIKE_FACTOR = 3;
+// alert_counters keys start with their UTC date ('YYYY-MM-DD|browser', 'YYYY-MM-DDTHH|issues'); the daily purge
+// deletes the ones that start before this many days ago.
+export const ALERT_COUNTER_RETENTION_DAYS = 2;
