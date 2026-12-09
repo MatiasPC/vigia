@@ -116,7 +116,7 @@ Nueva tabla `issues`: una fila por (`project_id`, `fingerprint`), creada o actua
 - **`resolved` y llega un evento con `occurred_at` > `resolved_at`:** vuelve a `open`, `regressed_at` = ahora, `regression_count` + 1, y aviso `issue.regressed`.
   - Si `resolved_release` está puesto y el evento trae otro `release`, es regresión igual. **[Mi decisión]** Lo que importa es que volvió a fallar después de resolverse.
 - **`ignored`:** sigue ignorado y suma conteos. Si `ignored_until` pasó, vuelve a `open` sin aviso de regresión.
-- **Pico:** el conteo de la hora actual llega a ≥ 3× el promedio por hora de las 24 h previas y a ≥ 10 eventos en la hora. Dispara `issue.spike` como máximo una vez por día por issue. **[Mi decisión]** El cálculo sale de `event_counters`.
+- **Pico:** el conteo de la hora actual llega a ≥ 3× el promedio por hora de las 24 h previas y a ≥ 5 eventos en la hora (umbral bajo: los sistemas tienen pocos usuarios). Dispara `issue.spike` como máximo una vez por día por issue. **[Mi decisión]** El cálculo sale de `event_counters`.
 
 **Retención:** un issue se borra en la purga diaria si `last_seen` tiene más de 90 días (como los contadores). Sus notas se borran con él.
 
@@ -226,10 +226,12 @@ Mientras tanto, para que Sentry no corte, bajar `tracesSampleRate` a 0 si el lí
 
 ### 5.8 Reglas finas (decisiones mías, a partir de la revisión del diseño)
 
-1. **Spam desde el navegador.** La ruta del navegador es anónima: cualquiera puede inventar mensajes distintos y crear issues sin fin.
-   - Los issues de origen navegador (`metadata.origin = "client-error"`) **no avisan al crearse**. Avisan solo si hacen pico (≥ 10 eventos en una hora) y aparecen siempre en el digest.
-   - Tope de **30 issues nuevos de navegador por proyecto y día**. Pasado el tope, esos eventos van a un único issue "Desborde de errores del navegador" por proyecto, que sí avisa una vez por día.
-   - Tope global de **20 webhooks por proyecto por hora**. Pasado el tope, sale un único aviso "demasiados avisos, ver digest" y se corta hasta la hora siguiente.
+1. **Spam desde el navegador, con poco tráfico.** La ruta del navegador es anónima (cualquiera puede inventar mensajes), pero los sistemas tienen pocos usuarios: un umbral por volumen no avisaría nunca. **[Decidido, 2026-12-09: tiene que avisar desde el primer error]**
+   - Un issue nuevo de origen navegador (`metadata.origin = "client-error"`) **avisa al primer evento**, igual que los del servidor.
+   - Tope de **5 avisos de navegador por proyecto y día** (UTC). Al pasarlo, un único aviso "muchos errores de navegador hoy, ver digest". El resto queda solo en el digest.
+   - El `summary` de esos avisos lo arma el hub con campos validados: componente, página (`safePath`) y archivo del primer frame. Nunca va el mensaje del navegador.
+   - Tope de **30 issues nuevos de navegador por proyecto y día**. Pasado el tope, los eventos van a un único issue "Desborde de errores del navegador" por proyecto.
+   - Tope global de **20 webhooks por proyecto por hora**. Pasado el tope, un único aviso "demasiados avisos, ver digest", y corte hasta la hora siguiente.
 2. **Ambientes.** Solo avisan los issues de `environment = production`. El digest muestra `production` por defecto, con `?environment=` para pedir otro.
    - Las pruebas de aceptación con avisos (7.3 y 7.5) usan el proyecto `vigia-sandbox` en `production`.
    - Las de preview (7.1 y 7.2) se verifican leyendo los issues, sin aviso.
