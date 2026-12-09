@@ -1,0 +1,33 @@
+# Backlog de Vigía y alrededores
+
+> Lista viva: acá cae todo lo que Matías va tirando, para no perder nada. Se ordena por prioridad, no por fecha.
+> Estados: 💡 idea · 🔎 investigando · 🛠 en desarrollo · ✅ hecho · ⏸ en pausa
+> Decisiones de fondo: costo $0 (Cloudflare free o self-hosted en la Linux 24/7); un corte de luz en casa es un riesgo aceptado a esta escala.
+
+## Ahora
+
+| # | Qué | Estado | Notas |
+|---|---|---|---|
+| 1 | **Monitores de uptime + dashboard** (estados, tiempos de respuesta) | ✅ en prod (2026-12-08) | UptimeFlare en Cloudflare free, repo privado `MatiasPC/uptimeflare` (`~/Documents/solvi-projects/uptimeflare`, ver `README-solvi.md`). Dashboard https://uptimeflare-8r0.pages.dev con Basic Auth (credencial en `~/.config/vigia/uptimeflare-dashboard.txt`). Monitores: turnos-medicos `/` y `/login`, más la página de prueba. Deploy local con wrangler (workflows de GitHub desactivados). Pendiente: medir el CPU de cada corrida al sumar sitios |
+| 2 | **UptimeFlare → Vigía** (caído / volvió queda registrado junto a los errores) | ✅ probado (2026-12-08) | Callbacks en `uptime.config.ts`: la caída se informa al 2.º chequeo fallido (critical, service `uptime`, component = página, URL y motivo en metadata) y la recuperación como info con los minutos caída. Probado contra `tools/test-target` (proyecto `vigia-sandbox`): caída informada ~1,5 min después de tirarla y recuperación a los segundos de levantarla, un solo evento por cada una |
+| 3 | **Agente personal en la Linux** (Hermes Agent, Nous Research) | 🔎 ✔ investigado | v1.0.0 salió el 2026-12-08: fijar versión. Instalación con script + servicio systemd. **Celular: app Hermex** (open source, elegida por Matías). Tiene cliente MCP HTTP con headers (sirve para Vigía), cron y webhooks entrantes con HMAC. **Modelo:** la suscripción de Claude solo sirve con Max + extra usage; si no, API key, OpenRouter (modelos gratis con límites) u Ollama local. Ver `docs/research/hermes-agent.md` |
+| 4 | **Vigía avisa al agente** (incidente nuevo, y otro aviso al resolverse) | 💡 | Reemplaza "Telegram" del diseño original. Webhook saliente de Vigía firmado con el esquema V2 de Hermes; con `deliver_only` el aviso llega al celu sin gastar LLM. Vigía está en la nube y Hermes en casa: el puerto del webhook (8644) necesita Cloudflare Tunnel (gratis) o similar. Depende de 3 |
+| 3b | **Claude Code en la Linux, manejable desde la Mac y el celu** | 💡 | Conexión por SSH: por IP local si la Mac está en la red de casa; Tailscale solo si hace falta entrar desde afuera. Claude Code en la Linux con Remote Control, para usarlo desde esta sesión, claude.ai y la app de Claude, con el plan Pro. Hermes queda para lo 24/7: avisos al celu y crons. **Modelo: DeepSeek por API** (decisión de Matías, 2026-12-08: el modelo local no da la talla), con tope de gasto (ya puesto en OpenRouter; la key la carga Matías en la Linux) |
+
+## Después
+
+| # | Qué | Estado | Notas |
+|---|---|---|---|
+| 5 | **Pruebas E2E con IA** sobre los sistemas (flujos clave: login, sacar turno, formularios) + velocidades | 🔎 ✔ investigado | Flujos Playwright deterministas en cron en la Linux ($0, sin IA por corrida), con tiempos por paso y un reporter que postea a Vigía. La IA escribe y repara los tests con los agentes oficiales de Playwright (planner/generator/healer) dentro de Claude Code, por PR revisado, y diagnostica solo tras 2 fallos seguidos. Velocidad de página: Lighthouse CI o sitespeed.io en Docker. Descartados como monitor: agentes de browser con IA en cada corrida (costo por flujo y falsos positivos). Ver `docs/research/ai-e2e-testing.md` |
+| 6 | **Resumen diario** (digest + informe por el agente) | 💡 | Fase 2 del diseño original; ahora lo arma el agente personal |
+| 7 | **Producción de adp y turnos-medicos mandando errores** | ◐ turnos-medicos en prod (2026-12-08) | turnos-medicos: PR #17 mergeado (Next 16 incluido); Vercel con `VIGIA_URL`/`VIGIA_INGEST_TOKEN` (token `vercel-production`); evento de prueba desde prod recibido. Edge: secrets cargados (token `edge-production`); `cancellation-emails` redesplegada (v3). **Pendiente con OK de Matías:** `whatsapp-webhook` (arrastra un cambio del bot del 7/6 nunca desplegado: match de clínica por número con o sin `+`). `whatsapp-reminders` y `calendar-sync` nunca estuvieron en prod: no se tocan. Monitores en `www.essenza.cc` (`/`, `/login`, `/api/health`). adp: revisar la rama `feat/F4.2-observabilidad` |
+| 7b | **`essenza.cc` sin `www` no resuelve** (turnos-medicos) | 💡 | Visto el 2026-12-08: el apex no tiene registro DNS; quien tipea `essenza.cc` no llega. `www.essenza.cc` anda (Vercel). Agregar el apex en Vercel/DNS con redirect a www |
+| 9 | **Reemplazar Sentry por Vigía** (Sentry free llegó al límite; solo turnos-medicos lo usa) | 💡 | Faltan: (1) captura automática de lo no previsto: `onRequestError` en el server (Next 16 ya lo tiene) + `window.onerror`/`unhandledrejection` en el navegador; (2) stacks legibles del navegador (Sentry usa source maps; Vigía no guarda stack del navegador a propósito); (3) tracing de performance (hoy 10 % en Sentry): se cubre con UptimeFlare + Playwright (#5); (4) alertas (vía Hermes, #4). No hace falta: replay, breadcrumbs, datos de usuario (datos clínicos). Retención Vigía: 14 días de eventos, 90 de contadores |
+| 8 | Velocidad real de usuarios (Web Vitals) | 💡 | Vercel Speed Insights es pago en Hobby/Pro: buscar alternativa gratis si hace falta |
+
+## Descartado (y por qué)
+
+- **Vercel Alerts:** requiere Pro + Observability Plus, necesita tráfico de base y no ve Supabase ni los crons.
+- **SaaS pagos (Better Stack, etc.):** costo.
+- **Ping "estoy vivo" de la Linux:** riesgo de corte aceptado.
+- **Gatus / Uptime Kuma en la Linux:** también gratis, pero UptimeFlare en Cloudflare no requiere mantenimiento.
