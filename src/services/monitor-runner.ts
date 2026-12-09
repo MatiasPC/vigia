@@ -8,6 +8,7 @@ import {
 } from "../config";
 import type { Bindings, ProjectRow } from "../env";
 import { logError } from "../http/errors";
+import { countQueries } from "../lib/d1-count";
 import { newId } from "../lib/tokens";
 import { EventIn, type EventInput } from "../schemas";
 import type { PendingAlert } from "./alerts";
@@ -28,7 +29,10 @@ export interface CheckOptions {
   budget: FetchBudget;
 }
 
-/** What one pass did: checks started, transitions (down, and up from down), monitors left suspect, due monitors not checked, fetches made. */
+/**
+ * What one pass did: checks started, transitions (down, and up from down), monitors left suspect, due monitors not
+ * checked, fetches made, and D1 queries sent (lib/d1-count.ts: a batch is 1), notify's included.
+ */
 export interface PassReport {
   checked: number;
   down: number;
@@ -36,6 +40,7 @@ export interface PassReport {
   suspect: number;
   backlog: number;
   fetches: number;
+  queries: number;
 }
 
 export interface PassOptions {
@@ -121,21 +126,25 @@ const DUE_SQL = `SELECT *, COUNT(*) OVER () AS due_total FROM monitors
   ORDER BY suspect_at IS NULL, suspect_at, created_at, id LIMIT ?2`;
 
 // Down: whoever moves the state to down first opens the incident (changes() is the claim's row count: keep the
-// INSERT right after it). The last statement clears a suspect mark the claim did not (the monitor was already down).
+// INSERT right after it), unless one is still open (a url change or re-enable reset the state to unknown while the
+// monitor was down: the outage goes on). The last statement clears a suspect mark the claim did not (the monitor was
+// already down).
 const DOWN_CLAIM_SQL = `UPDATE monitors SET state = 'down', last_change_at = ?2, last_error = ?3, suspect_at = NULL
   WHERE id = ?1 AND state != 'down' RETURNING id`;
 const INCIDENT_OPEN_SQL = `INSERT INTO monitor_incidents (id, monitor_id, project_id, down_at, reason)
-  SELECT ?1, ?2, ?3, ?4, ?5 WHERE changes() > 0`;
+  SELECT ?1, ?2, ?3, ?4, ?5 WHERE changes() > 0 AND NOT EXISTS (SELECT 1 FROM monitor_incidents WHERE monitor_id = ?2 AND up_at IS NULL)`;
 const SUSPECT_CLEAR_SQL = "UPDATE monitors SET suspect_at = NULL WHERE id = ?1 AND suspect_at IS NOT NULL";
 
-// Up: from down (alerts, and resolves the issue the outage opened: keep that UPDATE right after the claim), or from
-// unknown (silent). Either way no incident stays open once the monitor is up.
+// Up: from down (alerts) or from unknown (silent). Either transition resolves the issue an outage opened (a url
+// change or re-enable may have reset a down monitor to unknown) and closes any open incident. The resolve runs only
+// when one of the two claims just moved the state (?4 monitor id, ?3 now); it is idempotent through status = 'open'.
 const UP_FROM_DOWN_SQL = `UPDATE monitors SET state = 'up', last_change_at = ?2, last_error = NULL, suspect_at = NULL
   WHERE id = ?1 AND state = 'down' RETURNING id`;
-const ISSUE_RESOLVE_SQL = `UPDATE issues SET status = 'resolved', resolved_at = ?3, resolved_by = 'vigia-monitor', updated_at = ?3
-  WHERE project_id = ?1 AND fingerprint = ?2 AND status = 'open' AND changes() > 0 RETURNING id`;
 const UP_FROM_UNKNOWN_SQL = `UPDATE monitors SET state = 'up', last_change_at = ?2, last_error = NULL, suspect_at = NULL
   WHERE id = ?1 AND state = 'unknown'`;
+const ISSUE_RESOLVE_SQL = `UPDATE issues SET status = 'resolved', resolved_at = ?3, resolved_by = 'vigia-monitor', updated_at = ?3
+  WHERE project_id = ?1 AND fingerprint = ?2 AND status = 'open'
+    AND EXISTS (SELECT 1 FROM monitors WHERE id = ?4 AND state = 'up' AND last_change_at = ?3) RETURNING id`;
 const INCIDENT_CLOSE_SQL = "UPDATE monitor_incidents SET up_at = ?2 WHERE monitor_id = ?1 AND up_at IS NULL";
 
 const SUSPECT_MARK_SQL = "UPDATE monitors SET suspect_at = ?2 WHERE id = ?1 AND suspect_at IS NULL";
@@ -153,6 +162,42 @@ function downEvent(m: MonitorRow, reason: string): EventInput {
   });
 }
 
+/**
+ * Stores the down events of the monitors that just went down, one storeHubEvents batch per project (each opens the
+ * monitor's uptime issue, or reopens it as a regression; no issue alert is raised). Returns each monitor's issue id.
+ * A failure is logged and leaves that project's ids out: the monitor.down alerts still go out.
+ */
+async function storeOutages(db: D1Database, wentDown: { m: MonitorRow; reason: string }[], now: Date): Promise<Map<string, string>> {
+  const issueIds = new Map<string, string>();
+  const byProject = new Map<string, { m: MonitorRow; reason: string }[]>();
+  for (const d of wentDown) byProject.set(d.m.project_id, [...(byProject.get(d.m.project_id) ?? []), d]);
+  try {
+    const { results: projects } = await db
+      .prepare("SELECT * FROM projects WHERE id IN (SELECT value FROM json_each(?))")
+      .bind(JSON.stringify([...byProject.keys()]))
+      .all<ProjectRow>();
+    for (const project of projects) {
+      try {
+        const downs = byProject.get(project.id)!;
+        const events = downs.map(({ m, reason }) => downEvent(m, reason));
+        // storeHubEvents returns one issue id per fingerprint, in order of first appearance.
+        const fingerprints = await Promise.all(events.map((e) => hubEventFingerprint(project.id, e)));
+        const { issueIds: ids } = await storeHubEvents(db, project, events, now);
+        const order = [...new Set(fingerprints)];
+        downs.forEach(({ m }, i) => {
+          const id = ids[order.indexOf(fingerprints[i]!)];
+          if (id !== undefined) issueIds.set(m.id, id);
+        });
+      } catch (err) {
+        logError("monitor_issue_failed", err);
+      }
+    }
+  } catch (err) {
+    logError("monitor_issue_failed", err);
+  }
+  return issueIds;
+}
+
 type Outcome = { kind: "up" } | { kind: "down"; reason: string } | { kind: "suspect" };
 
 const timer = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -165,11 +210,12 @@ const timer = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  * (logged as monitor_backlog). Errors of one monitor are logged and do not stop the others.
  */
 export async function runMonitorPass(env: Bindings, now: Date, opts: PassOptions): Promise<PassReport> {
-  const db = env.DB;
+  const counter = countQueries(env.DB);
+  const db = counter.db;
   const f = opts.fetch ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
   const sleep = opts.sleep ?? timer;
   const nowIso = now.toISOString();
-  const report: PassReport = { checked: 0, down: 0, up: 0, suspect: 0, backlog: 0, fetches: 0 };
+  const report: PassReport = { checked: 0, down: 0, up: 0, suspect: 0, backlog: 0, fetches: 0, queries: 0 };
   const alerts: PendingAlert[] = [];
   const wentDown: { m: MonitorRow; reason: string }[] = [];
 
@@ -205,10 +251,10 @@ export async function runMonitorPass(env: Bindings, now: Date, opts: PassOptions
   const markUp = async (m: MonitorRow): Promise<void> => {
     if (m.state === "up" && m.suspect_at === null) return; // the usual case writes nothing
     const fingerprint = await hubEventFingerprint(m.project_id, downEvent(m, ""));
-    const [fromDown, resolved] = await db.batch<{ id: string }>([
+    const [fromDown, , resolved] = await db.batch<{ id: string }>([
       db.prepare(UP_FROM_DOWN_SQL).bind(m.id, nowIso),
-      db.prepare(ISSUE_RESOLVE_SQL).bind(m.project_id, fingerprint, nowIso),
       db.prepare(UP_FROM_UNKNOWN_SQL).bind(m.id, nowIso),
+      db.prepare(ISSUE_RESOLVE_SQL).bind(m.project_id, fingerprint, nowIso, m.id),
       db.prepare(INCIDENT_CLOSE_SQL).bind(m.id, nowIso),
       db.prepare(SUSPECT_CLEAR_SQL).bind(m.id),
     ]);
@@ -260,24 +306,18 @@ export async function runMonitorPass(env: Bindings, now: Date, opts: PassOptions
   if (report.backlog > 0) console.warn("monitor_backlog", report.backlog);
 
   if (wentDown.length > 0) {
-    const ids = [...new Set(wentDown.map((d) => d.m.project_id))];
-    const { results: projects } = await db.prepare("SELECT * FROM projects WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(ids)).all<ProjectRow>();
-    const byId = new Map(projects.map((p) => [p.id, p]));
+    report.down = wentDown.length;
+    const issueIds = await storeOutages(db, wentDown, now);
     for (const { m, reason } of wentDown) {
-      report.down++;
-      let issueId: string | null = null;
-      const project = byId.get(m.project_id);
-      try {
-        // Opens the uptime issue, or reopens it as a regression; its touch raises no issue alert.
-        if (project) issueId = (await storeHubEvents(db, project, [downEvent(m, reason)], now)).issueIds[0] ?? null;
-      } catch (err) {
-        logError("monitor_issue_failed", err); // the monitor.down alert still goes out
-      }
-      alerts.push({ kind: "monitor", change: { monitorId: m.id, projectId: m.project_id, name: m.name, url: m.url, state: "down", reason, issueId, at: nowIso } });
+      alerts.push({
+        kind: "monitor",
+        change: { monitorId: m.id, projectId: m.project_id, name: m.name, url: m.url, state: "down", reason, issueId: issueIds.get(m.id) ?? null, at: nowIso },
+      });
     }
   }
 
-  if (alerts.length > 0) await notify(env, alerts, { budget, fetch: f, hubUrl: opts.hubUrl, now });
+  if (alerts.length > 0) await notify({ ...env, DB: db }, alerts, { budget, fetch: f, hubUrl: opts.hubUrl, now });
   report.fetches = SUBREQUESTS_PER_INVOCATION - budget.remaining;
+  report.queries = counter.count();
   return report;
 }

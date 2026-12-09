@@ -134,5 +134,8 @@ export const MONITOR_PASS_MAX_FETCHES = 45;
 export const MONITOR_MAX_REDIRECTS = 3;
 export const MONITOR_RETRY_DELAY_MS = 5000;
 export const MONITOR_PARALLEL = 6;
-// The minute (HH:MM UTC) whose cron invocation also runs the daily purge.
+// The minute (HH:MM UTC) whose cron invocation also runs the daily purge, after the monitor pass and with the D1
+// queries the pass left of D1_QUERIES_PER_INVOCATION (services/retention.ts purgeChunkBudget).
 export const PURGE_AT_UTC = "03:17";
+// D1 queries one Workers Free invocation may send (a batch counts as one; lib/d1-count.ts).
+export const D1_QUERIES_PER_INVOCATION = 50;

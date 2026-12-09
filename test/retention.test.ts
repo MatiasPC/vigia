@@ -18,7 +18,7 @@ import type { ProjectRow } from "../src/env";
 import type { ApiError } from "../src/http/errors";
 import worker from "../src/index";
 import { ingestEvents } from "../src/services/ingest";
-import { PURGE_STEPS, purgeChunkSql, purgeExpired } from "../src/services/retention";
+import { PURGE_FIXED_QUERIES, PURGE_STEPS, purgeChunkBudget, purgeChunkSql, purgeExpired } from "../src/services/retention";
 import { AGENT_TOKEN, api, meteredDb, resetDb } from "./helpers";
 
 const json = async (r: Response) => (await r.json()) as any;
@@ -203,6 +203,27 @@ describe("daily purge", () => {
         { table: "issues", deleted: 0, done: true },
       ],
     });
+  });
+});
+
+describe("purge chunk budget after the monitor pass", () => {
+  it("shrinks to what the invocation has left and skips when fewer than one chunk per step fits", () => {
+    expect(PURGE_FIXED_QUERIES).toBe(2);
+    expect(purgeChunkBudget(1)).toBe(PURGE_MAX_CHUNKS_PER_RUN);
+    expect(purgeChunkBudget(26)).toBe(50 - 2 - 26);
+    expect(purgeChunkBudget(44)).toBe(PURGE_STEPS.length);
+    expect(purgeChunkBudget(45)).toBeNull();
+    expect(purgeChunkBudget(60)).toBeNull();
+  });
+
+  it("a shrunk budget bounds the run's statements", async () => {
+    await resetDb();
+    const project = await mkProject();
+    const m = meteredDb();
+    await env.DB.batch(Array.from({ length: 5 }, (_, i) => insertEvent(project.id, `evt_${i}`, ago(15))));
+    const run = await purgeExpired(m.db, NOW, PURGE_STEPS, { chunkRows: 1, maxChunks: purgeChunkBudget(40)! });
+    expect(run.steps[0]).toEqual({ table: "events", deleted: 2, done: false });
+    expect(m.statements()).toBeLessThanOrEqual(PURGE_FIXED_QUERIES + 8);
   });
 });
 

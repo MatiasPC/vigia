@@ -188,7 +188,7 @@ describe("monitor pass", () => {
     expect(await monitorRow(id)).toMatchObject({ state: "down" });
   });
 
-  it("an up from unknown closes a leftover incident without alerting", async () => {
+  it("an up from unknown closes a leftover incident and resolves the issue without alerting", async () => {
     await createHook();
     const url = "https://shop.example.com/health";
     const id = await addMonitor(shop.id, "web-home", url);
@@ -199,8 +199,34 @@ describe("monitor pass", () => {
     expect(await pass(at(1), n.f)).toMatchObject({ up: 0 });
     expect(n.deliveries).toEqual([]);
     expect(await incidents(id)).toEqual([expect.objectContaining({ up_at: at(1).toISOString() })]);
-    // Only a recovery from down resolves the outage's issue.
+    expect(await uptimeIssues()).toEqual([expect.objectContaining({ status: "resolved", resolved_by: "vigia-monitor", resolved_at: at(1).toISOString() })]);
+  });
+
+  it("an already up monitor answering again leaves a reopened issue alone", async () => {
+    const url = "https://shop.example.com/health";
+    const id = await addMonitor(shop.id, "web-home", url);
+    await pass(NOW, net({ [url]: 503 }).f);
+    await pass(at(1), net({ [url]: 200 }).f);
+    // Someone reopens the issue by hand; a suspect mark makes the next success run the up batch.
+    await env.DB.prepare("UPDATE issues SET status = 'open' WHERE service = 'uptime'").run();
+    await env.DB.prepare("UPDATE monitors SET suspect_at = ? WHERE id = ?").bind(at(1).toISOString(), id).run();
+    await pass(at(2), net({ [url]: 200 }).f);
     expect(await uptimeIssues()).toEqual([expect.objectContaining({ status: "open" })]);
+    expect(await monitorRow(id)).toMatchObject({ suspect_at: null, last_change_at: at(1).toISOString() });
+  });
+
+  it("a reset to unknown during an outage does not open a second incident, and still alerts", async () => {
+    await createHook();
+    const url = "https://shop.example.com/health";
+    const id = await addMonitor(shop.id, "web-home", url);
+    await pass(NOW, net({ [url]: 503 }).f);
+    // A url change or re-enable resets the state to unknown (services/monitors.ts); the incident stays open.
+    await env.DB.prepare("UPDATE monitors SET state = 'unknown' WHERE id = ?").bind(id).run();
+    const n = net({ [url]: 500 });
+    expect(await pass(at(1), n.f)).toMatchObject({ down: 1 });
+    expect(n.types()).toEqual(["monitor.down"]);
+    expect(await incidents(id)).toEqual([expect.objectContaining({ down_at: NOW.toISOString(), up_at: null, reason: "http 503" })]);
+    expect(await uptimeIssues()).toEqual([expect.objectContaining({ status: "open", event_count: 2, regression_count: 0 })]);
   });
 
   it("classifies reasons", async () => {
@@ -341,7 +367,7 @@ describe("monitor pass", () => {
     const due = new Date((base - (base % 15) + 3) * MINUTE);
     const n = net({ [url]: 200 });
     expect(await pass(due, n.f)).toMatchObject({ checked: 1 });
-    expect(await pass(new Date(due.getTime() + MINUTE), n.f)).toMatchObject({ checked: 0, fetches: 0 });
+    expect(await pass(new Date(due.getTime() + MINUTE), n.f)).toMatchObject({ checked: 0, fetches: 0, queries: 1 });
     expect(n.calls).toEqual([url]);
   });
 
@@ -354,6 +380,63 @@ describe("monitor pass", () => {
     expect(n.calls).toEqual([]);
   });
 });
+
+describe("monitor pass, many outages", () => {
+  beforeEach(resetDb);
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("stores the outages with one batch per project and links each alert to its own issue", async () => {
+    await createHook();
+    const shop = await projectRow("shop");
+    const blog = await projectRow("blog");
+    const routes: Record<string, Step> = {};
+    for (let i = 0; i < 6; i++) {
+      const project = i % 2 === 0 ? shop : blog;
+      routes[`https://m${i}.example.com/`] = 503;
+      await addMonitor(project.id, `site-${i}`, `https://m${i}.example.com/`);
+    }
+    const n = net(routes);
+    const report = await pass(NOW, n.f);
+    expect(report).toMatchObject({ checked: 6, down: 6 });
+    // 1 due read + 6 down batches + 1 project read + 2 storeHubEvents batches + notify (webhooks, slugs) + 1 digest log.
+    expect(report.queries).toBe(1 + 6 + 1 + 2 + 2 + 1);
+    const issues = new Map((await uptimeIssues()).map((i) => [i.component, i]));
+    expect(issues.size).toBe(6);
+    const items = n.deliveries.flatMap((d) => (d.type === "digest" ? d.items : [d]));
+    expect(items).toHaveLength(6);
+    for (const item of items) {
+      const issue = issues.get(item.monitor.name)!;
+      expect(item.monitor.issue_id).toBe(issue.id);
+      expect(issue.project_id).toBe(item.project === "shop" ? shop.id : blog.id);
+    }
+  });
+});
+
+/** env.DB counted the way the per-invocation limit is budgeted: a batch is 1, each run/all/first/raw is 1. */
+function countingDb(): { db: D1Database; queries: () => number } {
+  let queries = 0;
+  const target = env.DB;
+  const wrap = (st: D1PreparedStatement): D1PreparedStatement =>
+    new Proxy(st, {
+      get(t, p) {
+        if (p === "bind") return (...v: unknown[]) => wrap(t.bind(...v));
+        if (p === "run" || p === "all" || p === "first" || p === "raw") return (...a: unknown[]) => (queries++, (t[p] as (...x: unknown[]) => unknown).apply(t, a));
+        const value = Reflect.get(t, p, t);
+        return typeof value === "function" ? value.bind(t) : value;
+      },
+    });
+  const db = new Proxy(target, {
+    get(t, prop) {
+      if (prop === "batch") return (stmts: D1PreparedStatement[]) => (queries++, t.batch(stmts));
+      if (prop === "prepare") return (sql: string) => wrap(t.prepare(sql));
+      const value = Reflect.get(t, prop, t);
+      return typeof value === "function" ? value.bind(t) : value;
+    },
+  });
+  return { db, queries: () => queries };
+}
 
 describe("scheduled", () => {
   let shop: ProjectRow;
@@ -395,5 +478,68 @@ describe("scheduled", () => {
     await runScheduled("2026-10-25T03:17:00.000Z");
     expect(await events()).toBe(0);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("at 03:17 the purge runs after the pass with the D1 queries it left: the invocation stays within 50", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // Twenty monitors going down at once: the pass alone sends about 30 queries. Webhooks answer 200.
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+      new Response(null, { status: String(input instanceof Request ? input.url : input).startsWith("https://hooks.example.com/") ? 200 : 503 }),
+    );
+    await createHook();
+    for (let i = 0; i < 20; i++) await addMonitor(shop.id, `m${i}`, `https://m${i}.example.com/`, { state: "unknown" });
+    // Suspects: their failure is the confirmation, with no retry (scheduled cannot inject the retry's sleep).
+    await env.DB.prepare("UPDATE monitors SET suspect_at = '2026-10-25T03:16:00.000Z'").run();
+    const old = new Date("2026-10-01T00:00:00.000Z").toISOString();
+    for (let i = 0; i < 3; i++) {
+      await env.DB.prepare(
+        `INSERT INTO events (id, project_id, service, component, type, severity, message, ref, fingerprint, metadata, occurred_at, received_at)
+         VALUES (?, ?, 'web', 'home', 'error', 'error', 'boom', 'r', 'f', '{}', ?, ?)`,
+      )
+        .bind(`old_${i}`, shop.id, old, old)
+        .run();
+    }
+    const { db: counting, queries } = countingDb();
+    const pending: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {}, props: {} } as unknown as ExecutionContext;
+    await worker.scheduled!(createScheduledController({ scheduledTime: new Date("2026-10-25T03:17:00.000Z"), cron: "* * * * *" }), { ...env, DB: counting }, ctx);
+    await Promise.all(pending);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM monitors WHERE state = 'down'").first<{ n: number }>()).toEqual({ n: 20 });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM events WHERE id LIKE 'old%'").first<{ n: number }>()).toEqual({ n: 0 });
+    expect(warn).not.toHaveBeenCalledWith("purge_skipped", expect.anything());
+    expect(queries()).toBeGreaterThan(30); // the pass alone sends 26
+    expect(queries()).toBeLessThanOrEqual(50);
+  });
+
+  it("at 03:17 the purge is skipped when the pass left too few D1 queries", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+      new Response(null, { status: String(input instanceof Request ? input.url : input).startsWith("https://hooks.example.com/") ? 200 : 503 }),
+    );
+    await createHook();
+    // Twenty outages in twenty projects: one storeHubEvents batch each, so the pass sends 45 queries.
+    for (let i = 0; i < 20; i++) {
+      const p = await projectRow(`p${i}`);
+      await addMonitor(p.id, `m${i}`, `https://m${i}.example.com/`, { state: "unknown" });
+    }
+    await env.DB.prepare("UPDATE monitors SET suspect_at = '2026-10-25T03:16:00.000Z'").run();
+    const old = "2026-10-01T00:00:00.000Z";
+    await env.DB.prepare(
+      `INSERT INTO events (id, project_id, service, component, type, severity, message, ref, fingerprint, metadata, occurred_at, received_at)
+       VALUES ('old_0', ?, 'web', 'home', 'error', 'error', 'boom', 'r', 'f', '{}', ?, ?)`,
+    )
+      .bind(shop.id, old, old)
+      .run();
+    const { db: counting, queries } = countingDb();
+    const pending: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p), passThroughOnException: () => {}, props: {} } as unknown as ExecutionContext;
+    await worker.scheduled!(createScheduledController({ scheduledTime: new Date("2026-10-25T03:17:00.000Z"), cron: "* * * * *" }), { ...env, DB: counting }, ctx);
+    await Promise.all(pending);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM monitors WHERE state = 'down'").first<{ n: number }>()).toEqual({ n: 20 });
+    expect(queries()).toBe(45);
+    expect(warn).toHaveBeenCalledWith("purge_skipped", JSON.stringify({ pass_queries: 45 }));
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM events WHERE id = 'old_0'").first<{ n: number }>()).toEqual({ n: 1 }); // tomorrow's run deletes it
   });
 });

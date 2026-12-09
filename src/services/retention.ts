@@ -1,6 +1,7 @@
 import {
   ALERT_COUNTER_RETENTION_DAYS,
   COUNTER_RETENTION_DAYS,
+  D1_QUERIES_PER_INVOCATION,
   EVENT_RETENTION_DAYS,
   ISSUE_RETENTION_DAYS,
   PURGE_CHUNK_ROWS,
@@ -69,6 +70,19 @@ const HUB_USAGE_PURGE_SQL = "DELETE FROM hub_usage WHERE day < ?";
  * ALERT_COUNTER_RETENTION_DAYS cutoff instant. A handful of rows per project and day, so one statement deletes them.
  */
 const ALERT_COUNTERS_PURGE_SQL = "DELETE FROM alert_counters WHERE key < ?";
+
+/** The statements every run sends besides its chunks: the hub_usage and alert_counters DELETEs. */
+export const PURGE_FIXED_QUERIES = 2;
+
+/**
+ * The `maxChunks` a purge may use when `queriesUsed` D1 queries of the invocation are already spent (the cron's monitor
+ * pass runs first), so the invocation stays within D1_QUERIES_PER_INVOCATION: at most PURGE_MAX_CHUNKS_PER_RUN, and
+ * null (skip the purge; the next day's run catches up) when fewer than one chunk per step fits.
+ */
+export function purgeChunkBudget(queriesUsed: number, steps: readonly PurgeStep[] = PURGE_STEPS): number | null {
+  const fit = Math.min(PURGE_MAX_CHUNKS_PER_RUN, D1_QUERIES_PER_INVOCATION - PURGE_FIXED_QUERIES - queriesUsed);
+  return fit >= steps.length ? fit : null;
+}
 
 /**
  * Deletes expired rows in chunks of `chunkRows`, giving each step an equal share of `maxChunks` DELETE statements
