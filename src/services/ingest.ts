@@ -162,6 +162,26 @@ export function redactEvent(e: EventInput): EventText {
   return eventText(e, isBrowserEvent(e));
 }
 
+/** The fingerprint of an event from its stored text: the only place its inputs are chosen. */
+function eventFingerprint(projectId: string, e: EventInput, text: EventText): Promise<string> {
+  return fingerprint({
+    projectId,
+    environment: text.environment,
+    service: e.service,
+    component: e.component,
+    type: e.type,
+    message: text.message,
+  });
+}
+
+/**
+ * The fingerprint storeHubEvents gives `e` (a server-side event, parsed with EventIn), so a caller can find its issue
+ * again (the monitor pass resolves the issue its down event opened).
+ */
+export function hubEventFingerprint(projectId: string, e: EventInput): Promise<string> {
+  return eventFingerprint(projectId, e, eventText(e, false));
+}
+
 async function prepare(project: ProjectRow, e: EventInput, browser: boolean, now: Date): Promise<Prepared> {
   const text = eventText(e, browser);
   const occurredAt = clampOccurredAt(e.occurred_at, now);
@@ -174,14 +194,7 @@ async function prepare(project: ProjectRow, e: EventInput, browser: boolean, now
     severity: e.severity ?? (e.type === "error" ? "error" : "info"),
     ...text,
     occurredAt,
-    fingerprint: await fingerprint({
-      projectId: project.id,
-      environment: text.environment,
-      service: e.service,
-      component: e.component,
-      type: e.type,
-      message: text.message,
-    }),
+    fingerprint: await eventFingerprint(project.id, e, text),
     hour: hourBucket(occurredAt),
     browser,
     overflow: false,
@@ -308,22 +321,45 @@ export async function ingestEvents(
   return storeEvents(db, project, fitRedactionBudget(events, namesRead), now, { browser, onAlerts, hubWritten: hub });
 }
 
+/** What storeHubEvents returns: the ingest result plus the id of each event's issue (one per fingerprint, in order). */
+export interface HubStoreResult extends IngestResult {
+  issueIds: string[];
+}
+
+/**
+ * Stores events the hub writes itself (the monitor pass's uptime events): no rate limit, past the stored-bytes cap,
+ * exempt from the new-issue cap, and no alerts (their issue touches are never handed to the notifier: monitors alert
+ * as monitor.*). The upsert opens the issue, or reopens a resolved one as a regression.
+ */
+export async function storeHubEvents(db: D1Database, project: ProjectRow, events: EventInput[], now: Date): Promise<HubStoreResult> {
+  let issueIds: string[] = [];
+  const result = await storeEvents(db, project, events, now, { pastStorageCap: true, hubWritten: true, onIssueIds: (ids) => (issueIds = ids) });
+  return { ...result, issueIds };
+}
+
 /** The UTF-8 bytes of one stored events row: every column, all text. */
 const EVENT_ROW_BYTES = `length(CAST(id || project_id || service || component || type || severity || message || IFNULL(stack, '') || ref
   || fingerprint || IFNULL(environment, '') || IFNULL(release, '') || metadata || occurred_at || received_at AS BLOB))`;
 
 /**
  * Stores already-validated, budget-fitted events (counters, sampled rows, catalog) in one atomic batch. Not rate
- * limited. `browser[i]` says whether events[i] is browser-relayed (absent: not). `pastStorageCap` (the hub's budget
- * alerts only) stores rows even when the day's stored-bytes budget is spent; their bytes are still added.
- * `hubWritten` (events the hub writes itself) exempts them from the new-issue cap.
+ * limited. `browser[i]` says whether events[i] is browser-relayed (absent: not). `pastStorageCap` (events the hub writes
+ * itself: budget alerts, monitor outages) stores rows even when the day's stored-bytes budget is spent; their bytes are still added.
+ * `hubWritten` (events the hub writes itself) exempts them from the new-issue cap. `onIssueIds` receives the id of
+ * each fingerprint's issue, in order of first appearance.
  */
 async function storeEvents(
   db: D1Database,
   project: ProjectRow,
   events: EventInput[],
   now: Date,
-  { browser = [], pastStorageCap = false, hubWritten = false, onAlerts }: { browser?: boolean[]; pastStorageCap?: boolean; hubWritten?: boolean; onAlerts?: (alerts: PendingAlert[]) => void } = {},
+  {
+    browser = [],
+    pastStorageCap = false,
+    hubWritten = false,
+    onAlerts,
+    onIssueIds,
+  }: { browser?: boolean[]; pastStorageCap?: boolean; hubWritten?: boolean; onAlerts?: (alerts: PendingAlert[]) => void; onIssueIds?: (ids: string[]) => void } = {},
 ): Promise<IngestResult> {
   const nowIso = now.toISOString();
   const dayKey = dayRowKey(now);
@@ -421,14 +457,15 @@ async function storeEvents(
     return res.results[0]?.id ?? null;
   });
 
-  if (onAlerts) {
+  if (onAlerts || onIssueIds) {
     const base = counterStmts.length + insertStmts.length + 1;
-    const alerts: PendingAlert[] = issueStmts.map((_, j) => {
+    const rows = issueStmts.map((_, j) => {
       const row = results[base + j]?.results[0];
       if (!row) throw new Error("ingest batch returned fewer results than statements");
-      return { kind: "issue", touch: issueTouchFromRow(project.id, row as IssueUpsertRow) };
+      return row as IssueUpsertRow;
     });
-    if (alerts.length > 0) onAlerts(alerts);
+    onIssueIds?.(rows.map((r) => r.id));
+    if (onAlerts && rows.length > 0) onAlerts(rows.map((row) => ({ kind: "issue", touch: issueTouchFromRow(project.id, row) })));
   }
 
   return {

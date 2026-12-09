@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { MAX_BODY_BYTES } from "./config";
+import { MAX_BODY_BYTES, PURGE_AT_UTC } from "./config";
 import type { AppEnv, Bindings } from "./env";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { requireMcpAgent } from "./http/auth";
@@ -10,8 +10,10 @@ import { eventRoutes } from "./routes/events";
 import { issueRoutes } from "./routes/issues";
 import { monitorRoutes } from "./routes/monitors";
 import { projectRoutes } from "./routes/projects";
+import { usageRoutes } from "./routes/usage";
 import { webhookRoutes } from "./routes/webhooks";
 import { baseUrl, publicRoutes } from "./routes/public";
+import { runMonitorPass } from "./services/monitor-runner";
 import { purgeExpired } from "./services/retention";
 
 const app = new Hono<AppEnv>();
@@ -26,6 +28,7 @@ app.route("/api/v1/projects", projectRoutes);
 app.route("/api/v1/events", eventRoutes);
 app.route("/api/v1/issues", issueRoutes);
 app.route("/api/v1/webhooks", webhookRoutes);
+app.route("/api/v1/usage", usageRoutes);
 app.all("/mcp", refuseBrowserOrigin, requireMcpAgent, (c) => {
   const base = baseUrl(c);
   const scope = c.get("agentScope");
@@ -38,8 +41,8 @@ app.onError(handleError);
 app.notFound(handleNotFound);
 
 /**
- * The daily Cron Trigger (wrangler.jsonc `triggers.crons`): deletes expired rows in bounded chunks and logs one line
- * with the run's rows written and each step's deleted count and done flag.
+ * The daily purge, run by the PURGE_AT_UTC invocation of the per-minute Cron Trigger: deletes expired rows in bounded
+ * chunks and logs one line with the run's rows written and each step's deleted count and done flag.
  */
 async function dailyPurge(db: D1Database, now: Date): Promise<void> {
   try {
@@ -50,9 +53,24 @@ async function dailyPurge(db: D1Database, now: Date): Promise<void> {
   }
 }
 
+/**
+ * The monitor pass of every minute. Without PUBLIC_URL the alerts link to https://vigia.invalid (a cron invocation has
+ * no request URL to fall back on).
+ */
+async function monitorPass(env: Bindings, now: Date): Promise<void> {
+  try {
+    await runMonitorPass(env, now, { hubUrl: env.PUBLIC_URL?.replace(/\/+$/, "") || "https://vigia.invalid" });
+  } catch (err) {
+    logError("monitor_pass_failed", err);
+  }
+}
+
 export default {
   fetch: app.fetch,
+  /** The per-minute Cron Trigger (wrangler.jsonc `triggers.crons`): the monitor pass, plus the purge at PURGE_AT_UTC. */
   scheduled(controller, env, ctx) {
-    ctx.waitUntil(dailyPurge(env.DB, new Date(controller.scheduledTime)));
+    const now = new Date(controller.scheduledTime);
+    ctx.waitUntil(monitorPass(env, now));
+    if (now.toISOString().slice(11, 16) === PURGE_AT_UTC) ctx.waitUntil(dailyPurge(env.DB, now));
   },
 } satisfies ExportedHandler<Bindings>;

@@ -7,8 +7,8 @@ import { describe, expect, it } from "vitest";
 const config = JSON.parse(readFileSync(new URL("../../wrangler.jsonc", import.meta.url), "utf8"));
 
 describe("wrangler.jsonc", () => {
-  it("runs the retention purge once a day at 03:17 UTC", () => {
-    expect(config.triggers).toEqual({ crons: ["17 3 * * *"] });
+  it("runs every minute: the monitor pass, plus the retention purge at 03:17 UTC (src/index.ts)", () => {
+    expect(config.triggers).toEqual({ crons: ["* * * * *"] });
   });
   it("is a public template: no personal URL, placeholder database id", () => {
     expect(config.vars?.PUBLIC_URL).toBeUndefined();

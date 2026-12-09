@@ -18,6 +18,7 @@ const ALL_TOOLS = [
   "get_integration_guide",
   "get_issue",
   "get_project",
+  "get_usage",
   "list_event_groups",
   "list_events",
   "list_issues",
@@ -29,7 +30,7 @@ const ALL_TOOLS = [
   "upsert_components",
   "upsert_monitor",
 ];
-const READ_TOOL_NAMES = ["get_event", "get_integration_guide", "get_issue", "get_project", "list_event_groups", "list_events", "list_issues", "list_monitors", "list_projects"];
+const READ_TOOL_NAMES = ["get_event", "get_integration_guide", "get_issue", "get_project", "get_usage", "list_event_groups", "list_events", "list_issues", "list_monitors", "list_projects"];
 
 async function connect(token = AGENT_TOKEN, fetchImpl: (req: Request) => Response | Promise<Response> = (req) => exports.default.fetch(req)): Promise<Client> {
   const transport = new StreamableHTTPClientTransport(new URL("https://vigia.test/mcp"), {

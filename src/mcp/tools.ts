@@ -13,6 +13,7 @@ import { getIssue, listIssues } from "../services/issues";
 import { deleteMonitor, listMonitors, upsertMonitor } from "../services/monitors";
 import { createWebhook, deleteWebhook, getWebhookRow, listWebhooks, sendTestDelivery } from "../services/webhooks";
 import { createProject, createToken, getProject, listProjects, requireProjectRow } from "../services/projects";
+import { getUsage } from "../services/usage";
 
 const text = (body: string, isError = false): CallToolResult => ({
   content: [{ type: "text", text: body }],
@@ -46,6 +47,7 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   "get_event",
   "get_integration_guide",
   "list_monitors",
+  "get_usage",
 ]);
 
 export type ToolRegistrar = Pick<McpServer, "registerTool">;
@@ -235,6 +237,17 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
       annotations: { readOnlyHint: true },
     },
     ({ slug }) => run(async () => withNotice({ monitors: await listMonitors(db, slug) })),
+  );
+
+  server.registerTool(
+    "get_usage",
+    {
+      description:
+        "Returns today's (UTC) usage against the hub's limits: hub events and exceptions, each project's events, browser-relayed events and stored bytes, monitor checks per hour and the busiest minute, and webhook deliveries by status. Use it to see how close the hub is to a limit.",
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true },
+    },
+    () => run(async () => withNotice(await getUsage(env))),
   );
 
   server.registerTool(

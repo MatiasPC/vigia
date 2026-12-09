@@ -71,8 +71,8 @@ export const MAX_ISSUE_TITLE_CHARS = 300;
 export const RESERVED_SERVICE = "vigia";
 
 // Storage bound and retention (security audit A-M2), so one token cannot fill D1 (500 MB on the free plan).
-// A daily Cron Trigger (wrangler.jsonc, 03:17 UTC) deletes event rows, counter rows and rate-limit rows older than
-// these many days (services/retention.ts).
+// The purge (services/retention.ts), run by the per-minute Cron Trigger at PURGE_AT_UTC, deletes event rows, counter
+// rows and rate-limit rows older than these many days.
 export const EVENT_RETENTION_DAYS = 14;
 export const COUNTER_RETENTION_DAYS = 90;
 export const RATE_LIMIT_RETENTION_DAYS = 2;
@@ -123,3 +123,16 @@ export const MONITOR_DEFAULT_TIMEOUT_MS = 10000;
 export const MONITOR_MIN_TIMEOUT_MS = 1000;
 export const MONITOR_MAX_TIMEOUT_MS = 30000;
 export const MONITORS_PER_MINUTE = 20;
+
+// The monitor pass (services/monitor-runner.ts) runs in the per-minute Cron Trigger (wrangler.jsonc). Workers Free
+// allows SUBREQUESTS_PER_INVOCATION outgoing fetches per invocation: checks (each hop and retry counts) may use
+// MONITOR_PASS_MAX_FETCHES, and the alert deliveries get the rest (at least 5). A check follows at most
+// MONITOR_MAX_REDIRECTS redirects by hand; a failure is retried once after MONITOR_RETRY_DELAY_MS when the budget
+// allows (otherwise the monitor is marked suspect and the next pass confirms it). MONITOR_PARALLEL checks run at once.
+export const SUBREQUESTS_PER_INVOCATION = 50;
+export const MONITOR_PASS_MAX_FETCHES = 45;
+export const MONITOR_MAX_REDIRECTS = 3;
+export const MONITOR_RETRY_DELAY_MS = 5000;
+export const MONITOR_PARALLEL = 6;
+// The minute (HH:MM UTC) whose cron invocation also runs the daily purge.
+export const PURGE_AT_UTC = "03:17";
