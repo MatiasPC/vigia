@@ -58,8 +58,12 @@ export const BROWSER_RATE_LIMIT_PER_MINUTE = 20;
 export const BROWSER_DAILY_BUDGET = 300;
 // Their message is stored clipped to this many chars, on one line; their stack is dropped.
 export const BROWSER_MAX_MESSAGE_CHARS = 300;
-// New browser issues a project may open per UTC day; the rest land in one overflow issue (services/browser-overflow.ts).
+// New browser issues a project may open per UTC day; the rest land in one overflow issue (services/issue-cap.ts).
 export const BROWSER_NEW_ISSUES_PER_DAY = 30;
+// Same for server-reported issues (their own count, independent of the browser one).
+export const SERVER_NEW_ISSUES_PER_DAY = 100;
+// An issue title is stored cut to this many chars.
+export const MAX_ISSUE_TITLE_CHARS = 300;
 // The hub's own service name (budget alerts, test events, the browser overflow issue).
 export const RESERVED_SERVICE = "vigia";
 

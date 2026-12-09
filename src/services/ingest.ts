@@ -31,8 +31,8 @@ import { EventIn, type EventInput } from "../schemas";
 import type { PendingAlert } from "./alerts";
 import { BROWSER_ORIGIN, isBrowserEvent, reduceBrowserEvent } from "./browser-events";
 import { ensureComponentStmts } from "./components";
-import { capBrowserIssues } from "./browser-overflow";
-import { issueUpsertStmts } from "./issue-upsert";
+import { capNewIssues } from "./issue-cap";
+import { issueTouchFromRow, issueUpsertStmts, type IssueUpsertRow } from "./issue-upsert";
 import { consumeRateLimit, dayRowKey, type LimitKind, type RateLimitDecision } from "./ratelimit";
 import { fitRedactionBudget } from "./redaction-budget";
 
@@ -59,7 +59,7 @@ interface Prepared {
   fingerprint: string;
   hour: string;
   browser: boolean;
-  overflow: boolean;
+  overflow: false | "browser" | "server";
 }
 
 /** The hub's own service name (budget alerts, test events); an event from an app that claims it is renamed. */
@@ -280,7 +280,7 @@ export async function ingestEvents(
     }
     throw refusalError(limit, hubBudget);
   }
-  return storeEvents(db, project, fitRedactionBudget(events, namesRead), now, { browser });
+  return storeEvents(db, project, fitRedactionBudget(events, namesRead), now, { browser, onAlerts });
 }
 
 /** The UTF-8 bytes of one stored events row: every column, all text. */
@@ -297,12 +297,12 @@ async function storeEvents(
   project: ProjectRow,
   events: EventInput[],
   now: Date,
-  { browser = [], pastStorageCap = false }: { browser?: boolean[]; pastStorageCap?: boolean } = {},
+  { browser = [], pastStorageCap = false, onAlerts }: { browser?: boolean[]; pastStorageCap?: boolean; onAlerts?: (alerts: PendingAlert[]) => void } = {},
 ): Promise<IngestResult> {
   const nowIso = now.toISOString();
   const dayKey = dayRowKey(now);
   const prepared = await Promise.all(events.map((e, i) => prepare(project, e, browser[i] ?? false, now)));
-  await capBrowserIssues(db, project.id, prepared, now);
+  await capNewIssues(db, project.id, prepared, now);
 
   const groups = new Map<string, Prepared[]>();
   for (const p of prepared) {
@@ -380,11 +380,12 @@ async function storeEvents(
     .bind(project.id, dayKey, JSON.stringify(prepared.map((p) => p.id)));
 
   const pairs = [...new Map(prepared.map((p) => [`${p.service}\u0000${p.component}`, { service: p.service, component: p.component }])).values()];
-  const results = await db.batch<{ id: string }>([
+  const issueStmts = issueUpsertStmts(db, project.id, prepared, nowIso);
+  const results = await db.batch<{ id: string } & Partial<IssueUpsertRow>>([
     ...counterStmts,
     ...insertStmts,
     storedBytesStmt,
-    ...issueUpsertStmts(db, project.id, prepared, nowIso),
+    ...issueStmts,
     ...ensureComponentStmts(db, project.id, pairs, nowIso),
   ]);
 
@@ -393,6 +394,16 @@ async function storeEvents(
     if (!res) throw new Error("ingest batch returned fewer results than statements");
     return res.results[0]?.id ?? null;
   });
+
+  if (onAlerts) {
+    const base = counterStmts.length + insertStmts.length + 1;
+    const alerts: PendingAlert[] = issueStmts.map((_, j) => {
+      const row = results[base + j]?.results[0];
+      if (!row) throw new Error("ingest batch returned fewer results than statements");
+      return { kind: "issue", touch: issueTouchFromRow(project.id, row as IssueUpsertRow) };
+    });
+    if (alerts.length > 0) onAlerts(alerts);
+  }
 
   return {
     accepted: prepared.length,

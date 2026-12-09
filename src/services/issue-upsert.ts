@@ -1,8 +1,16 @@
-import { ISSUE_SAMPLE_MAX_BYTES, ISSUE_SAMPLE_STACK_LINES, RESERVED_SERVICE } from "../config";
+import {
+  ISSUE_SAMPLE_MAX_BYTES,
+  ISSUE_SAMPLE_STACK_LINES,
+  MAX_ISSUE_TITLE_CHARS,
+  RESERVED_SERVICE,
+  STORED_BYTES_PER_PROJECT_PER_DAY,
+} from "../config";
 import { normalizeMessage } from "../lib/fingerprint";
-import { severityRank, type Severity } from "../lib/severity";
+import { severityFromRank, severityRank, type Severity } from "../lib/severity";
 import { newId } from "../lib/tokens";
-import { BROWSER_OVERFLOW_COMPONENT, BROWSER_OVERFLOW_TITLE } from "./browser-overflow";
+import type { IssueTouch } from "./alerts";
+import { OVERFLOW } from "./issue-cap";
+import { dayRowKey } from "./ratelimit";
 
 /**
  * Latest-event sample kept on the issue row. `last_event_id` may name an event that was counted but not
@@ -35,7 +43,8 @@ export interface IssueEvent {
   occurredAt: string;
   fingerprint: string;
   browser: boolean;
-  overflow: boolean;
+  /** Which new-issue cap rewrote this event to the overflow issue, if any. */
+  overflow: false | "browser" | "server";
 }
 
 const encoder = new TextEncoder();
@@ -87,6 +96,9 @@ const REGRESSES = `(?17 > issues.resolved_at AND EXISTS (
   WHERE json_extract(j.value,'$[0]') > issues.resolved_at
     AND NOT (json_extract(j.value,'$[1]') IS NOT NULL AND json_extract(j.value,'$[1]') = issues.last_release)))`;
 
+/** The project still has stored bytes left today: sample refreshes stop with the event rows. ?2 = project, ?19 = day row key, ?20 = cap. */
+const SAMPLE_BUDGET_LEFT = `COALESCE((SELECT stored_bytes FROM rate_limits WHERE project_id = ?2 AND minute = ?19), 0) < ?20`;
+
 /** One upsert per fingerprint (in order of first appearance); counts every accepted event, stored or not. */
 export function issueUpsertStmts(db: D1Database, projectId: string, events: IssueEvent[], nowIso: string): D1PreparedStatement[] {
   const groups = new Map<string, IssueEvent[]>();
@@ -101,19 +113,20 @@ export function issueUpsertStmts(db: D1Database, projectId: string, events: Issu
     const oldest = byTime[0]!;
     const latest = byTime[byTime.length - 1]!;
     const withRelease = byTime.filter((e) => e.release !== null);
-    const overflow = first.overflow; // a group is one fingerprint, so all or none of its events overflowed
+    const overflow = first.overflow ? OVERFLOW[first.overflow] : null; // a group is one fingerprint, so all or none of its events overflowed
+    const title = overflow ? overflow.title : [...normalizeMessage(latest.message)].slice(0, MAX_ISSUE_TITLE_CHARS).join("");
     return db
       .prepare(
         `INSERT INTO issues (id, project_id, fingerprint, environment, service, component, type, title, severity_rank, source,
            first_seen, last_seen, first_release, last_release, event_count, sample, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?17)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, substr(?8, 1, ${MAX_ISSUE_TITLE_CHARS}), ?9, ?10, ?11, ?12, ?13, ?14, ?15, CASE WHEN ${SAMPLE_BUDGET_LEFT} THEN ?16 ELSE NULL END, ?17, ?17)
          ON CONFLICT (project_id, fingerprint) DO UPDATE SET
            severity_rank = MAX(severity_rank, excluded.severity_rank),
-           title = excluded.title,
+           title = substr(excluded.title, 1, ${MAX_ISSUE_TITLE_CHARS}),
            first_release = CASE WHEN excluded.first_seen < first_seen THEN COALESCE(excluded.first_release, first_release)
                                 ELSE COALESCE(first_release, excluded.first_release) END,
            last_release = CASE WHEN excluded.last_seen >= last_seen AND NOT (status = 'resolved' AND resolved_at IS NOT NULL AND excluded.last_seen <= resolved_at) THEN COALESCE(excluded.last_release, last_release) ELSE last_release END,
-           sample = CASE WHEN excluded.last_seen >= last_seen THEN excluded.sample ELSE sample END,
+           sample = CASE WHEN excluded.last_seen >= last_seen AND ${SAMPLE_BUDGET_LEFT} THEN excluded.sample ELSE sample END,
            first_seen = MIN(first_seen, excluded.first_seen),
            last_seen = MAX(last_seen, excluded.last_seen),
            event_count = event_count + excluded.event_count,
@@ -123,7 +136,9 @@ export function issueUpsertStmts(db: D1Database, projectId: string, events: Issu
              ELSE status END,
            regressed_at = CASE WHEN status = 'resolved' AND ${REGRESSES} THEN ?17 ELSE regressed_at END,
            regression_count = regression_count + CASE WHEN status = 'resolved' AND ${REGRESSES} THEN 1 ELSE 0 END,
-           updated_at = ?17`,
+           updated_at = ?17
+         RETURNING id, created_at = ?17 AS is_new, event_count, first_seen, last_seen, last_release, severity_rank, source, title,
+           fingerprint, environment, service, component`,
       )
       .bind(
         newId("iss"),
@@ -131,9 +146,9 @@ export function issueUpsertStmts(db: D1Database, projectId: string, events: Issu
         fp,
         first.environment,
         overflow ? RESERVED_SERVICE : first.service,
-        overflow ? BROWSER_OVERFLOW_COMPONENT : first.component,
+        overflow ? overflow.component : first.component,
         first.type,
-        overflow ? BROWSER_OVERFLOW_TITLE : normalizeMessage(latest.message),
+        title,
         Math.max(...g.map((e) => severityRank(e.severity))),
         first.browser ? "browser" : "server",
         oldest.occurredAt,
@@ -144,6 +159,44 @@ export function issueUpsertStmts(db: D1Database, projectId: string, events: Issu
         buildSample(latest),
         nowIso,
         JSON.stringify(g.map((e) => [e.occurredAt, e.release])),
+        dayRowKey(new Date(nowIso)),
+        STORED_BYTES_PER_PROJECT_PER_DAY,
       );
   });
+}
+
+/** What an issue upsert returns (the RETURNING columns). */
+export interface IssueUpsertRow {
+  id: string;
+  is_new: number;
+  event_count: number;
+  first_seen: string;
+  last_seen: string;
+  last_release: string | null;
+  severity_rank: number;
+  source: "server" | "browser";
+  title: string;
+  fingerprint: string;
+  environment: string | null;
+  service: string;
+  component: string;
+}
+
+export function issueTouchFromRow(projectId: string, r: IssueUpsertRow): IssueTouch {
+  return {
+    issueId: r.id,
+    projectId,
+    isNew: r.is_new === 1,
+    fingerprint: r.fingerprint,
+    environment: r.environment,
+    service: r.service,
+    component: r.component,
+    severity: severityFromRank(r.severity_rank),
+    source: r.source,
+    title: r.title,
+    eventCount: r.event_count,
+    firstSeen: r.first_seen,
+    lastSeen: r.last_seen,
+    release: r.last_release,
+  };
 }

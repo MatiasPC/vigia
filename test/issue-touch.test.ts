@@ -1,0 +1,98 @@
+import { env } from "cloudflare:workers";
+import { beforeEach, describe, expect, it } from "vitest";
+import { STORED_BYTES_PER_PROJECT_PER_DAY } from "../src/config";
+import type { ProjectRow } from "../src/env";
+import type { IssueTouch, PendingAlert } from "../src/services/alerts";
+import { ingestEvents } from "../src/services/ingest";
+import { dayRowKey } from "../src/services/ratelimit";
+import { AGENT_TOKEN, api, resetDb } from "./helpers";
+
+const ev = (message: string, extra: Record<string, unknown> = {}) => ({ service: "bot", component: "send", type: "error", message, ...extra });
+const day = () => new Date().toISOString().slice(0, 10);
+
+describe("issue touches, new-issue caps, title and sample bounds", () => {
+  let project: ProjectRow;
+  beforeEach(async () => {
+    await resetDb();
+    await api("/api/v1/projects", { method: "POST", token: AGENT_TOKEN, body: { slug: "shop", name: "shop" } });
+    project = (await env.DB.prepare("SELECT * FROM projects WHERE slug = 'shop'").first<ProjectRow>())!;
+  });
+
+  async function ingest(events: unknown[]): Promise<IssueTouch[]> {
+    const touches: IssueTouch[] = [];
+    await ingestEvents(env.DB, project, "t", events, new Date(), {
+      onAlerts: (alerts: PendingAlert[]) => {
+        for (const a of alerts) if (a.kind === "issue") touches.push(a.touch);
+      },
+    });
+    return touches;
+  }
+
+  async function padIssues(count: number, source: "server" | "browser", prefix: string) {
+    const createdAt = new Date().toISOString();
+    for (let i = 0; i < count; i++) {
+      await env.DB.prepare(
+        `INSERT INTO issues (id, project_id, fingerprint, service, component, type, title, severity_rank, source,
+           first_seen, last_seen, event_count, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 'pad', 'pad', 'error', 'pad', 3, ?4, ?5, ?5, 1, ?5, ?5)`,
+      )
+        .bind(`iss_${prefix}${i}`, project.id, `${prefix}-fp-${i}`, source, createdAt)
+        .run();
+    }
+  }
+
+  it("reports a new issue once, then as existing", async () => {
+    const [first] = await ingest([ev("kaput")]);
+    expect(first).toMatchObject({ isNew: true, eventCount: 1, projectId: project.id, source: "server", service: "bot", component: "send", severity: "error", title: "kaput" });
+    const [second] = await ingest([ev("kaput")]);
+    expect(second).toMatchObject({ isNew: false, eventCount: 2, issueId: first!.issueId, fingerprint: first!.fingerprint });
+  });
+
+  it("a batch with two fingerprints reports two touches in order", async () => {
+    const touches = await ingest([ev("first problem"), ev("second problem"), ev("first problem")]);
+    expect(touches.map((t) => [t.title, t.eventCount, t.isNew])).toEqual([
+      ["first problem", 2, true],
+      ["second problem", 1, true],
+    ]);
+  });
+
+  it("caps new server issues at 100 per project per day; the rest go to one overflow issue", async () => {
+    await ingest([ev("known")]);
+    await padIssues(99, "server", "srv");
+    await ingest([ev("brand new")]);
+    await ingest([ev("another new")]);
+    const overflow = (await env.DB.prepare("SELECT * FROM issues WHERE component='issue-overflow'").all<any>()).results;
+    expect(overflow).toHaveLength(1);
+    expect(overflow[0]).toMatchObject({ title: "Too many new issues today", service: "vigia", source: "server", event_count: 2 });
+    expect(await env.DB.prepare("SELECT 1 FROM issues WHERE title='brand new'").first()).toBeNull();
+    // a known fingerprint is unaffected
+    const [again] = await ingest([ev("known")]);
+    expect(again).toMatchObject({ isNew: false, eventCount: 2, title: "known" });
+  });
+
+  it("browser and server caps are independent", async () => {
+    await padIssues(30, "browser", "brw");
+    const [t] = await ingest([ev("server one")]);
+    expect(t).toMatchObject({ isNew: true, title: "server one" });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM issues WHERE component='issue-overflow' OR component='browser-overflow'").first<{ n: number }>())!.n).toBe(0);
+  });
+
+  it("cuts the title to 300 chars", async () => {
+    await ingest([ev("x".repeat(1000))]);
+    const row = (await env.DB.prepare("SELECT length(title) AS n FROM issues").first<{ n: number }>())!;
+    expect(row.n).toBe(300);
+  });
+
+  it("does not refresh the sample once the project's stored bytes are spent", async () => {
+    await ingest([ev("sampled", { metadata: { v: 1 } })]);
+    const before = (await env.DB.prepare("SELECT sample FROM issues").first<{ sample: string }>())!.sample;
+    await env.DB.prepare("INSERT INTO rate_limits (project_id, minute, count, stored_bytes) VALUES (?, ?, 0, ?) ON CONFLICT(project_id, minute) DO UPDATE SET stored_bytes = excluded.stored_bytes")
+      .bind(project.id, dayRowKey(new Date()), STORED_BYTES_PER_PROJECT_PER_DAY)
+      .run();
+    await ingest([ev("sampled", { metadata: { v: 2 } })]);
+    const row = (await env.DB.prepare("SELECT sample, event_count FROM issues").first<{ sample: string; event_count: number }>())!;
+    expect(row.event_count).toBe(2);
+    expect(row.sample).toBe(before);
+    expect(day()).toBe(dayRowKey(new Date()).slice(4));
+  });
+});

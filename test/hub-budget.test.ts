@@ -95,7 +95,8 @@ describe("global hub budget", () => {
     const onAlerts = vi.fn<(a: PendingAlert[]) => void>();
     const opts = { hubBudget: 3, onAlerts };
     await ingestEvents(env.DB, a, "t", [ok, ok, ok], T, opts);
-    expect(onAlerts).not.toHaveBeenCalled();
+    expect(onAlerts.mock.calls.flat(2).filter((x) => x.kind === "hub_budget")).toEqual([]); // the accepted batch only reports its issue
+    onAlerts.mockClear();
     for (const p of [a, b]) expect((await refusal(ingestEvents(env.DB, p, "t", ok, T, opts))).code).toBe("hub_budget_exceeded");
     expect(onAlerts).toHaveBeenCalledTimes(1);
     expect(onAlerts).toHaveBeenCalledWith([{ kind: "hub_budget", day: "2026-12-03", budget: 3 }]);
