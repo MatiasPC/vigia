@@ -13,8 +13,8 @@ const ERROR_RANK = severityRank("error");
  * least `error` and of a fingerprint the project has no issue for still open that issue (event_count = events of that
  * fingerprint in the request). No event row and no counters are written, and the project's new-issue cap does not
  * apply: the exception has its own cap, HUB_EXCEPTIONS_PER_DAY new issues per hub per UTC day (`hub_usage.exceptions`).
- * Nothing qualifying costs no query; otherwise one read and one atomic batch. Two concurrent requests may overshoot
- * the cap by a few issues: accepted, like the new-issue cap.
+ * Nothing qualifying costs no query; otherwise one read and one atomic batch. Concurrent refused requests may overshoot
+ * the cap by up to 50 fingerprints each (a batch): accepted, like the new-issue cap.
  */
 export async function admitNewIssuesPastLimit(db: D1Database, project: ProjectRow, prepared: IssueEvent[], now: Date): Promise<IssueTouch[]> {
   const candidates = prepared.filter((e) => !e.browser && severityRank(e.severity) >= ERROR_RANK);

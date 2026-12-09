@@ -19,7 +19,7 @@ import {
   STORED_BYTES_PER_PROJECT_PER_DAY,
 } from "../config";
 import type { ProjectRow } from "../env";
-import { ApiError, clip, fromZod } from "../http/errors";
+import { ApiError, clip, fromZod, logError } from "../http/errors";
 import { fingerprint } from "../lib/fingerprint";
 import { stripInvisible, stripInvisibleKeepLines } from "../lib/invisible";
 import { nameReads } from "../lib/names";
@@ -30,8 +30,8 @@ import { newId, shortRef } from "../lib/tokens";
 import { EventIn, type EventInput } from "../schemas";
 import type { PendingAlert } from "./alerts";
 import { BROWSER_ORIGIN, isBrowserEvent, reduceBrowserEvent } from "./browser-events";
-import { admitNewIssuesPastLimit } from "./hub-exceptions";
 import { ensureComponentStmts } from "./components";
+import { admitNewIssuesPastLimit } from "./hub-exceptions";
 import { capNewIssues } from "./issue-cap";
 import { issueTouchFromRow, issueUpsertStmts, type IssueUpsertRow } from "./issue-upsert";
 import { consumeRateLimit, dayRowKey, type LimitKind, type RateLimitDecision } from "./ratelimit";
@@ -280,13 +280,15 @@ export async function ingestEvents(
       onAlerts?.([{ kind: "hub_budget", day: now.toISOString().slice(0, 10), budget: hubBudget }]);
     }
     // A new server error still opens its issue past a project or hub limit (not past the browser limits).
-    if (limit.limit === "day" || limit.limit === "minute" || limit.limit === "hub_day") {
+    // Refusals are the storm case: events that cannot qualify (browser, below error) cost no redaction or hashing.
+    const mayQualify = events.some((e, i) => !browser[i] && severityRank(e.severity ?? (e.type === "error" ? "error" : "info")) >= severityRank("error"));
+    if (mayQualify && (limit.limit === "day" || limit.limit === "minute" || limit.limit === "hub_day")) {
       try {
         const prepared = await Promise.all(fitRedactionBudget(events, namesRead).map((e, i) => prepare(project, e, browser[i]!, now)));
         const touches = await admitNewIssuesPastLimit(db, project, prepared, now);
         if (touches.length > 0) onAlerts?.(touches.map((touch) => ({ kind: "issue" as const, touch })));
       } catch (err) {
-        console.error("exception_issue_failed", err); // the 429 still goes out
+        logError("exception_issue_failed", err); // the 429 still goes out
       }
     }
     throw refusalError(limit, hubBudget);
