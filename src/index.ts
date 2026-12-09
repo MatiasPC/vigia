@@ -8,6 +8,7 @@ import { handleError, handleNotFound, logError } from "./http/errors";
 import { httpsOnly, refuseBrowserOrigin, securityHeaders } from "./http/security";
 import { eventRoutes } from "./routes/events";
 import { issueRoutes } from "./routes/issues";
+import { monitorRoutes } from "./routes/monitors";
 import { projectRoutes } from "./routes/projects";
 import { webhookRoutes } from "./routes/webhooks";
 import { baseUrl, publicRoutes } from "./routes/public";
@@ -20,6 +21,7 @@ app.use("*", securityHeaders);
 app.use("*", httpsOnly);
 
 app.route("/", publicRoutes);
+app.route("/api/v1/projects/:slug/monitors", monitorRoutes);
 app.route("/api/v1/projects", projectRoutes);
 app.route("/api/v1/events", eventRoutes);
 app.route("/api/v1/issues", issueRoutes);

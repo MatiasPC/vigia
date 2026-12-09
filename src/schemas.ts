@@ -1,6 +1,11 @@
 import { z } from "zod";
 import {
   MAX_COMPONENTS_PER_UPSERT,
+  MONITOR_DEFAULT_INTERVAL,
+  MONITOR_DEFAULT_TIMEOUT_MS,
+  MONITOR_INTERVALS,
+  MONITOR_MAX_TIMEOUT_MS,
+  MONITOR_MIN_TIMEOUT_MS,
   MAX_COMPONENT_DESCRIPTION,
   MAX_COMPONENT_PATHS,
   MAX_ENVIRONMENT_CHARS,
@@ -209,3 +214,28 @@ export const WebhookCreate = z.object({
     .optional(),
   project: z.string().min(1).describe("Optional. Project slug to limit the webhook to; default every project.").optional(),
 });
+
+export const MonitorInput = z.object({
+  url: httpUrl("url").max(2000).describe("The http(s) URL the hub checks, e.g. 'https://shop.example.com/health'."),
+  interval_minutes: z
+    .literal([...MONITOR_INTERVALS], { error: `interval_minutes must be one of ${MONITOR_INTERVALS.join(", ")}` })
+    .describe(`Minutes between checks: ${MONITOR_INTERVALS.join(", ")}. Default ${MONITOR_DEFAULT_INTERVAL}.`)
+    .optional(),
+  expect_status: z
+    .number({ error: "expect_status must be a whole number from 100 to 599, e.g. 200" })
+    .int({ error: "expect_status must be a whole number from 100 to 599, e.g. 200" })
+    .min(100, "expect_status must be a whole number from 100 to 599, e.g. 200")
+    .max(599, "expect_status must be a whole number from 100 to 599, e.g. 200")
+    .nullable()
+    .describe("Optional. The exact HTTP status that counts as up; omit (or null) for any 2xx or 3xx.")
+    .optional(),
+  timeout_ms: z
+    .number({ error: `timeout_ms must be a whole number from ${MONITOR_MIN_TIMEOUT_MS} to ${MONITOR_MAX_TIMEOUT_MS}` })
+    .int({ error: `timeout_ms must be a whole number from ${MONITOR_MIN_TIMEOUT_MS} to ${MONITOR_MAX_TIMEOUT_MS}` })
+    .min(MONITOR_MIN_TIMEOUT_MS, `timeout_ms must be at least ${MONITOR_MIN_TIMEOUT_MS}`)
+    .max(MONITOR_MAX_TIMEOUT_MS, `timeout_ms must be at most ${MONITOR_MAX_TIMEOUT_MS}`)
+    .describe(`Optional. Give up on a check after this many ms, ${MONITOR_MIN_TIMEOUT_MS} to ${MONITOR_MAX_TIMEOUT_MS}. Default ${MONITOR_DEFAULT_TIMEOUT_MS}.`)
+    .optional(),
+});
+export type MonitorInputT = z.infer<typeof MonitorInput>;
+export const monitorName = componentName.describe("Monitor name, unique in the project, e.g. 'web-home'. Lowercased; pattern ^[a-z0-9][a-z0-9._:/-]*$, up to 80 chars.");

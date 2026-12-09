@@ -114,3 +114,12 @@ export const SPIKE_FACTOR = 3;
 // alert_counters keys start with their UTC date ('YYYY-MM-DD|browser', 'YYYY-MM-DDTHH|issues'); the daily purge
 // deletes the ones that start before this many days ago.
 export const ALERT_COUNTER_RETENTION_DAYS = 2;
+
+// Uptime monitors (services/monitors.ts). Each monitor runs every interval minutes in its own slot; at most
+// MONITORS_PER_MINUTE checks may be due in any one minute (60 / interval checks an hour each, 1200 an hour in all).
+export const MONITOR_INTERVALS = [1, 5, 15, 30, 60] as const;
+export const MONITOR_DEFAULT_INTERVAL = 15;
+export const MONITOR_DEFAULT_TIMEOUT_MS = 10000;
+export const MONITOR_MIN_TIMEOUT_MS = 1000;
+export const MONITOR_MAX_TIMEOUT_MS = 30000;
+export const MONITORS_PER_MINUTE = 20;

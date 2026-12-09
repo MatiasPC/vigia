@@ -4,12 +4,13 @@ import type { Bindings } from "../env";
 import { ApiError, errorBody } from "../http/errors";
 import { withNotice } from "../lib/notice";
 import { renderGuide } from "../routes/public";
-import { ComponentsUpsert, EventsQuery, GroupsQuery, IssuesQuery, ProjectCreate, TokenCreate, WebhookCreate } from "../schemas";
+import { ComponentsUpsert, EventsQuery, GroupsQuery, IssuesQuery, MonitorInput, ProjectCreate, TokenCreate, WebhookCreate, monitorName } from "../schemas";
 import { upsertComponents } from "../services/components";
 import { getEvent, listEvents, sendTestEvent } from "../services/events";
 import { listGroups } from "../services/groups";
 import { hubDailyEvents } from "../services/hub-budget";
 import { getIssue, listIssues } from "../services/issues";
+import { deleteMonitor, listMonitors, upsertMonitor } from "../services/monitors";
 import { createWebhook, deleteWebhook, getWebhookRow, listWebhooks, sendTestDelivery } from "../services/webhooks";
 import { createProject, createToken, getProject, listProjects, requireProjectRow } from "../services/projects";
 
@@ -44,6 +45,7 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   "list_event_groups",
   "get_event",
   "get_integration_guide",
+  "list_monitors",
 ]);
 
 export type ToolRegistrar = Pick<McpServer, "registerTool">;
@@ -221,6 +223,40 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
       run(async () => {
         const { status, http_status } = await sendTestDelivery(db, await getWebhookRow(db, id));
         return { status, http_status };
+      }),
+  );
+
+  server.registerTool(
+    "list_monitors",
+    {
+      description:
+        "Lists the uptime monitors the hub checks (state up/down/unknown, interval, last error) with their last 5 incidents. Optional: slug to limit to one project. Example: slug 'shop'.",
+      inputSchema: z.object({ slug: slug.optional() }),
+      annotations: { readOnlyHint: true },
+    },
+    ({ slug }) => run(async () => withNotice({ monitors: await listMonitors(db, slug) })),
+  );
+
+  server.registerTool(
+    "upsert_monitor",
+    {
+      description:
+        "Creates or updates an uptime monitor: the hub requests the url on a schedule and alerts when it is down. Idempotent per project and name. Required: slug, name, url (http or https). Optional: interval_minutes (1, 5, 15, 30, 60; default 15), expect_status, timeout_ms (1000-30000). Refused with monitor_capacity when some minute would run more than 20 checks. Example: slug 'shop', name 'web-home', url 'https://shop.example.com/health'.",
+      inputSchema: z.object({ slug, name: monitorName, ...MonitorInput.shape }),
+    },
+    ({ slug, name, ...input }) => run(() => upsertMonitor(db, slug, name, input)),
+  );
+
+  server.registerTool(
+    "delete_monitor",
+    {
+      description: "Deletes an uptime monitor and its incidents; the issue it opened stays. Example: slug 'shop', name 'web-home'.",
+      inputSchema: z.object({ slug, name: monitorName }),
+    },
+    ({ slug, name }) =>
+      run(async () => {
+        await deleteMonitor(db, slug, name);
+        return { deleted: true, name };
       }),
   );
 }

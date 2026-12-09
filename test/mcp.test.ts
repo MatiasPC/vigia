@@ -12,6 +12,7 @@ const ALL_TOOLS = [
   "create_ingest_token",
   "create_project",
   "create_webhook",
+  "delete_monitor",
   "delete_webhook",
   "get_event",
   "get_integration_guide",
@@ -20,13 +21,15 @@ const ALL_TOOLS = [
   "list_event_groups",
   "list_events",
   "list_issues",
+  "list_monitors",
   "list_projects",
   "list_webhooks",
   "send_test_event",
   "test_webhook",
   "upsert_components",
+  "upsert_monitor",
 ];
-const READ_TOOL_NAMES = ["get_event", "get_integration_guide", "get_issue", "get_project", "list_event_groups", "list_events", "list_issues", "list_projects"];
+const READ_TOOL_NAMES = ["get_event", "get_integration_guide", "get_issue", "get_project", "list_event_groups", "list_events", "list_issues", "list_monitors", "list_projects"];
 
 async function connect(token = AGENT_TOKEN, fetchImpl: (req: Request) => Response | Promise<Response> = (req) => exports.default.fetch(req)): Promise<Client> {
   const transport = new StreamableHTTPClientTransport(new URL("https://vigia.test/mcp"), {
