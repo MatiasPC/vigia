@@ -187,7 +187,7 @@ export const IssuesQuery = z.object({
   since: optStr(
     "since",
     "?since=24h or ?since=2026-10-20T00:00:00Z",
-    "Only issues seen since then; the counts cover the window from then until now. Relative ('30m', '24h', '7d') or an ISO-8601 timestamp. Defaults to '24h'. A window is at most 90d.",
+    "Only issues seen since then; the counts cover the window from then until now. Relative ('30m', '24h', '7d') or an ISO-8601 timestamp. Defaults to '24h'. A window is at most 90d. Window counts are hour-granular: a window edge counts whole hours.",
   ),
   sort: z
     .enum(["last_seen", "count", "first_seen"], { error: "sort must be one of last_seen, count, first_seen, e.g. ?sort=count" })

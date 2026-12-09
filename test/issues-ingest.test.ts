@@ -142,6 +142,15 @@ describe("issues from ingest", () => {
       expect(row).toMatchObject({ status: "resolved", last_release: "r1", regression_count: 0 });
     });
 
+    it("a late event keeps last_release while resolved, so the old deploy still does not reopen", async () => {
+      await seed(tok, [{ ...base, release: "r1", occurred_at: ago(3) }]);
+      await env.DB.prepare("UPDATE issues SET status='resolved', resolved_at=?, resolved_by='test'").bind(ago(1)).run();
+      await seed(tok, [{ ...base, release: "r0", occurred_at: ago(2) }]);
+      expect((await issues())[0]).toMatchObject({ status: "resolved", last_release: "r1", regression_count: 0 });
+      await seed(tok, [{ ...base, release: "r1", occurred_at: new Date().toISOString() }]);
+      expect((await issues())[0]).toMatchObject({ status: "resolved", last_release: "r1", regression_count: 0 });
+    });
+
     it("a batch mixing a late and a new event reopens once", async () => {
       await seed(tok, [{ ...base, release: "r1", occurred_at: ago(3) }]);
       await resolve(await fpOf(), { at: ago(1), lastRelease: "r1", lastSeen: ago(0.5) });

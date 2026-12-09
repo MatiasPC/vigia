@@ -24,6 +24,7 @@
 | 7b | **`essenza.cc` sin `www` no resuelve** (turnos-medicos) | 💡 | Visto el 2026-12-08: el apex no tiene registro DNS; quien tipea `essenza.cc` no llega. `www.essenza.cc` anda (Vercel). Agregar el apex en Vercel/DNS con redirect a www |
 | 9 | **Reemplazar Sentry por Vigía** (Sentry free llegó al límite; solo turnos-medicos lo usa) | 💡 | Faltan: (1) captura automática de lo no previsto: `onRequestError` en el server (Next 16 ya lo tiene) + `window.onerror`/`unhandledrejection` en el navegador; (2) stacks legibles del navegador (Sentry usa source maps; Vigía no guarda stack del navegador a propósito); (3) tracing de performance (hoy 10 % en Sentry): se cubre con UptimeFlare + Playwright (#5); (4) alertas (vía Hermes, #4). No hace falta: replay, breadcrumbs, datos de usuario (datos clínicos). Retención Vigía: 14 días de eventos, 90 de contadores |
 | 8 | Velocidad real de usuarios (Web Vitals) | 💡 | Vercel Speed Insights es pago en Hobby/Pro: buscar alternativa gratis si hace falta |
+| 10 | **Acotar el almacenamiento de filas de `issues` por proyecto** | 💡 | Cada fila pesa ~3,5 KB, se escribe aun pasado el tope de `stored_bytes` y se guarda 90 días. Opciones: tope diario por proyecto de issues nuevos de cualquier origen con un issue de desborde, guardar `sample` solo bajo el tope de `stored_bytes`, o contar los bytes de issues en `stored_bytes`. Prioridad: antes de sumar más proyectos |
 
 ## Descartado (y por qué)
 

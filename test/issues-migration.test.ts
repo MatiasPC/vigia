@@ -47,6 +47,17 @@ describe("issues migration", () => {
     expect(fb).toMatchObject({ source: "server", first_release: null, last_release: null });
   });
 
+  it("marks a counters-only fingerprint from the client-error relay as browser", async () => {
+    await env.DB.batch([
+      counter("fc", "2026-09-01T08", "old", 3, 2),
+      env.DB.prepare("UPDATE event_counters SET component = 'client-error' WHERE fingerprint = 'fc'"),
+    ]);
+    const m = env.TEST_MIGRATIONS.find((x) => x.name.startsWith("0003"))!;
+    await env.DB.prepare(m.queries.find((q) => q.trim().startsWith("INSERT INTO issues"))!).run();
+    const fc = (await env.DB.prepare("SELECT source FROM issues WHERE fingerprint = 'fc'").first<any>())!;
+    expect(fc.source).toBe("browser");
+  });
+
   it("creates the issues table on an empty database", async () => {
     const row = await env.DB.prepare("SELECT COUNT(*) AS n FROM issues").first<{ n: number }>();
     expect(row!.n).toBe(0);

@@ -45,10 +45,10 @@ SELECT
   latest.message,
   agg.severity_rank,
   'open',
-  CASE WHEN EXISTS (
+  CASE WHEN latest.component = 'client-error' OR EXISTS (
     SELECT 1 FROM events e
     WHERE e.project_id = agg.project_id AND e.fingerprint = agg.fingerprint
-      AND json_valid(e.metadata) AND json_extract(e.metadata, '$.origin') = 'client-error'
+      AND CASE WHEN json_valid(e.metadata) THEN json_extract(e.metadata, '$.origin') END = 'client-error'
   ) THEN 'browser' ELSE 'server' END,
   agg.first_seen,
   agg.last_seen,

@@ -254,7 +254,7 @@ export function buildOpenApi(baseUrl: string): Json {
           summary: "Issues: one per distinct error (fingerprint), with status, severity, window counts, is_new, is_regression and any live claim. Start here to triage.",
           security: agent,
           parameters: queryParams(IssuesQuery),
-          responses: { "200": ok("{window, issues:[...]}"), ...COMMON_ERRORS, ...VALIDATION },
+          responses: { "200": ok("{notice, window, total, truncated, issues:[...]}: notice first, the window used, total matching issues, truncated when more matched than returned, and the issues."), ...COMMON_ERRORS, ...VALIDATION },
         },
       },
       "/api/v1/issues/{id}": {

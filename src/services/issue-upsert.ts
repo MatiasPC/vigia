@@ -4,6 +4,11 @@ import { severityRank, type Severity } from "../lib/severity";
 import { newId } from "../lib/tokens";
 import { BROWSER_OVERFLOW_COMPONENT, BROWSER_OVERFLOW_TITLE } from "./browser-overflow";
 
+/**
+ * Latest-event sample kept on the issue row. `last_event_id` may name an event that was counted but not
+ * stored (sampling cap or stored-bytes cap) or that was already purged; get_issue then returns the latest
+ * stored event instead.
+ */
 export interface IssueSample {
   last_event_id: string;
   ref: string;
@@ -107,7 +112,7 @@ export function issueUpsertStmts(db: D1Database, projectId: string, events: Issu
            title = excluded.title,
            first_release = CASE WHEN excluded.first_seen < first_seen THEN COALESCE(excluded.first_release, first_release)
                                 ELSE COALESCE(first_release, excluded.first_release) END,
-           last_release = CASE WHEN excluded.last_seen >= last_seen THEN COALESCE(excluded.last_release, last_release) ELSE last_release END,
+           last_release = CASE WHEN excluded.last_seen >= last_seen AND NOT (status = 'resolved' AND resolved_at IS NOT NULL AND excluded.last_seen <= resolved_at) THEN COALESCE(excluded.last_release, last_release) ELSE last_release END,
            sample = CASE WHEN excluded.last_seen >= last_seen THEN excluded.sample ELSE sample END,
            first_seen = MIN(first_seen, excluded.first_seen),
            last_seen = MAX(last_seen, excluded.last_seen),
