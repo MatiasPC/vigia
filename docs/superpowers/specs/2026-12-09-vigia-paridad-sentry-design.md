@@ -1,6 +1,6 @@
 # Vigía: los resultados de Sentry, para agentes · Diseño
 
-> Fecha: 2026-12-09 · Estado: borrador para aprobar (revisado por un builder; sus dudas quedaron resueltas en 5.8)
+> Fecha: 2026-12-09 · Estado: **aprobado** por Matías (2026-12-09). Revisado por un builder; sus dudas quedaron resueltas en 5.8
 > Convención: **[Decidido]** = lo dijo Matías · **[Mi decisión]** = lo resolví yo, se puede cambiar · **[Builder]** = librado a quien construya.
 > Base: el diseño original `2026-10-20-vigia-design.md` (sus no-objetivos siguen valiendo) y `docs/backlog.md` (ítems 4, 6 y 9).
 
