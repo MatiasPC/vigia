@@ -67,3 +67,7 @@ export const PURGE_MAX_CHUNKS_PER_RUN = 30;
 // a fifth of D1 Free's 100000 a day, so the purge never uses up the writes ingest needs. That is about 5000 event
 // rows (4 writes each) or 6600 counter rows (3 each) a day; rows left over go on the next run.
 export const PURGE_MAX_ROWS_WRITTEN_PER_RUN = 20000;
+
+// Issues: the per-issue sample of the latest event is at most this many UTF-8 bytes, with at most this many stack lines.
+export const ISSUE_SAMPLE_MAX_BYTES = 2048;
+export const ISSUE_SAMPLE_STACK_LINES = 10;

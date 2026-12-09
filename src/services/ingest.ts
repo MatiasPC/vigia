@@ -28,6 +28,7 @@ import { newId, shortRef } from "../lib/tokens";
 import { EventIn, type EventInput } from "../schemas";
 import { BROWSER_ORIGIN, isBrowserEvent, reduceBrowserEvent } from "./browser-events";
 import { ensureComponentStmts } from "./components";
+import { issueUpsertStmts } from "./issue-upsert";
 import { consumeRateLimit, dayRowKey, type LimitKind, type RateLimitDecision } from "./ratelimit";
 import { fitRedactionBudget } from "./redaction-budget";
 
@@ -53,6 +54,8 @@ interface Prepared {
   occurredAt: string;
   fingerprint: string;
   hour: string;
+  browser: boolean;
+  overflow: boolean;
 }
 
 /** The hub's own service name (budget alerts, test events); an event from an app that claims it is renamed. */
@@ -175,6 +178,8 @@ async function prepare(project: ProjectRow, e: EventInput, browser: boolean, now
       message: text.message,
     }),
     hour: hourBucket(occurredAt),
+    browser,
+    overflow: false,
   };
 }
 
@@ -355,6 +360,7 @@ async function storeEvents(
     ...counterStmts,
     ...insertStmts,
     storedBytesStmt,
+    ...issueUpsertStmts(db, project.id, prepared, nowIso),
     ...ensureComponentStmts(db, project.id, pairs, nowIso),
   ]);
 
