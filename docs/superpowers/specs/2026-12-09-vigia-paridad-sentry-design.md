@@ -4,6 +4,8 @@
 > Convención: **[Decidido]** = lo dijo Matías · **[Mi decisión]** = lo resolví yo, se puede cambiar · **[Builder]** = librado a quien construya.
 > Base: el diseño original `2026-10-20-vigia-design.md` (sus no-objetivos siguen valiendo) y `docs/backlog.md` (ítems 4, 6 y 9).
 
+> **Alcance re-decidido por Matías (2026-12-09, después de la fase 1):** Vigía v1 = herramienta independiente que avisa y comunica errores y caídas a agentes de forma asíncrona, funcionando en todos los proyectos productivos y entregando a Hermes. Entra: avisos salientes (5.6, con 5.8.1, 5.8.2, 5.8.7), cierre de monitores por `resolves` (5.4 y 5.8.3), tope de almacenamiento de issues (backlog #10) y captura completa + integración de cada proyecto productivo (5.1). **Queda fuera, como proyecto aparte de resolución de errores:** claim, notas, resolve/ignore/reopen, token de triage (5.3, 5.5) y el digest (5.4). El reemplazo de Sentry (5.7) va al final, cuando v1 esté andando.
+
 ## 1. Para qué
 
 Sentry free llegó a su límite. turnos-medicos es el único proyecto que lo usa. **[Decidido]** Vigía tiene que dar los mismos *resultados* que Sentry:
