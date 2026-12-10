@@ -18,7 +18,9 @@ import { baseUrl } from "./public";
 // disallowed Origin at most the (cached) key lookup, and a refusal past a limit is answered from the per-isolate
 // memory of services/ratelimit.ts. The event is stored as browser-relayed (metadata.origin "client-error"), so the
 // browser budget, the new-issue cap and the browser alert cap apply to it unchanged. Every 403 and 429 tells v.js
-// to stay quiet for a while (x-vigia-pause, seconds); 204 and 400 do not.
+// to stay quiet for a while (x-vigia-pause, seconds). Only 204 and readable 429s reach the page as statuses; 400, 413
+// and 5xx carry no CORS header, so the browser's fetch rejects and v.js pauses for 1 h. That is intended: it quiets
+// visitors during an outage.
 
 export const browserEventRoutes = new Hono<AppEnv>();
 

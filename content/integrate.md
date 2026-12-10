@@ -632,6 +632,10 @@ For a static site, a SPA with no backend, or any page that has no server route t
    `data-release` and `data-env` are optional (`data-env` defaults to `production`). It reports uncaught errors and unhandled rejections from the page's own origin, ignores `Script error.`, ResizeObserver noise and browser-extension errors, sends at most 5 per page load, and never throws into the page. After a 403 or 429 (`x-vigia-pause` header) it stays quiet for that many seconds (3600 by default), remembered in localStorage `vigia-pause`.
 3. If the site sets a Content-Security-Policy, allow the hub origin `{{BASE_URL}}` in both `script-src` (to load `v.js`) and `connect-src` (to send errors).
 4. Check on the live site (or a page on an allowed origin): open the browser console and run `setTimeout(() => { throw new Error("vigia check") })`, then `list_issues {project: "shop"}`; it shows within a minute. If nothing appears, look at the console and network tab for `POST /api/v1/browser-events`: `403 origin_not_allowed` means the page's origin is not in `allowed_origins`, `403 browser_key_invalid` means the key is wrong or revoked.
+   - Run the console check in Chrome/Chromium: in Firefox, code typed in the console has the filename `debugger eval code` and v.js ignores it.
+   - After fixing a 403 (wrong `allowed_origins`, e.g. `www` vs apex), clear the pause with `localStorage.removeItem('vigia-pause')` and reload. A rejected request pauses v.js for that browser for an hour.
+   - Key changes (create or revoke) can take up to 60 s to apply, because of the hub's per-isolate key cache.
+   - For sites with client-side navigation (Astro view transitions, SPA routers), put the script tag in `<head>` once, not at the end of a body that gets swapped.
 
 Events arrive as service `web`, component `browser`, via `POST {{BASE_URL}}/api/v1/browser-events`. They count against the browser budget (300 a day, 20 a minute per project) and the cap of 30 new issues a day; the stack is rebuilt by the hub from same-origin frames. If a key is abused, `revoke_browser_key {slug, id}` and create a new one. Register `web` / `browser` in the catalog (step 3) if it is missing.
 

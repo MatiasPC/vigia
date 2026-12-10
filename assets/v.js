@@ -42,14 +42,14 @@
         if (typeof fetch !== "function") return void (navigator.sendBeacon && navigator.sendBeacon(url, new Blob([json], { type: "text/plain" })));
         fetch(url, { method: "POST", body: json, keepalive: true, mode: "cors", credentials: "omit", headers: { "content-type": "text/plain" } }).then(function (r) {
           var h = r.headers.get("x-vigia-pause");
-          if (r.status === 403 || r.status === 429 || h) pause(h);
+          if (r.status === 429 || h) pause(h);
         }, function () {
           pause(); // a 403 has no CORS header: fetch rejects
         }).catch(function () {});
       } catch (e) {}
     };
     window.addEventListener("error", function (e) {
-      try { report("error", e.message || (e.error && e.error.message), e.error && e.error.stack, e.filename); } catch (x) {}
+      try { report("error", e.message || (e.error && e.error.message) || "error", e.error && e.error.stack, e.filename); } catch (x) {}
     });
     window.addEventListener("unhandledrejection", function (e) {
       try {

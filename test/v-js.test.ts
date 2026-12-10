@@ -144,8 +144,8 @@ describe("v.js", () => {
     expect(v.fetched).toHaveLength(1);
   });
 
-  it("pauses 3600 s on a 403 without header and on a rejected fetch (no CORS header on 403)", async () => {
-    for (const res of [() => Promise.resolve({ status: 403, headers: new Headers() }), () => Promise.reject(new TypeError("Failed to fetch"))]) {
+  it("pauses 3600 s on a rejected fetch (a 403 has no CORS header, so the page never sees its status)", async () => {
+    for (const res of [() => Promise.reject(new TypeError("Failed to fetch"))]) {
       const v = setup({ fetchRes: res });
       v.error(err("one"));
       await tick();
@@ -215,6 +215,12 @@ describe("v.js", () => {
     const w = setup();
     w.reject({ reason: undefined });
     expect(fbody(w.fetched[0]!).message).toBe("unhandled rejection");
+  });
+
+  it("sends 'error' when message and error.message are both empty", () => {
+    const v = setup();
+    v.error({ message: "", filename: `${PAGE}/static/a.js`, error: { message: "", stack: CHROME } });
+    expect(fbody(v.fetched[0]!).message).toBe("error");
   });
 
   it("(d) strips query and hash from frame file URLs", () => {

@@ -157,6 +157,12 @@ describe("POST /api/v1/browser-events", () => {
     expect(lines[9]).toBe("    at f9 (/assets/app.js:10:5)");
   });
 
+  it("drops a same-origin frame whose path is over 200 chars and keeps normal frames", async () => {
+    const long = frame({ file: `${SITE}/${"%41".repeat(167)}.js`, fn: "long" }); // 500-char percent-encoded path
+    expect((await send(event({ frames: [long, frame({ fn: "ok" })], message: "long path frame" }))).status).toBe(204);
+    expect((await lastEvent()).stack).toBe("    at ok (/assets/app.js:10:5)");
+  });
+
   it("an unknown or malformed key gets 403 browser_key_invalid with a pause and no CORS, costing at most one D1 read", async () => {
     const m = meteredDb();
     for (const k of ["vgb_" + "a".repeat(32), "vgb_" + "a".repeat(32), "nope", "vgb_short"]) {

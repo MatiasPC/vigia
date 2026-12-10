@@ -1,4 +1,4 @@
-import { BROWSER_MAX_FRAMES, BROWSER_MAX_MESSAGE_CHARS, REDACT_LOOKAHEAD_CHARS } from "../config";
+import { BROWSER_MAX_FRAMES, BROWSER_MAX_MESSAGE_CHARS, BROWSER_MAX_PATH_CHARS, REDACT_LOOKAHEAD_CHARS } from "../config";
 import type { EventInput } from "../schemas";
 
 // Browser-relayed events are those whose metadata.origin is exactly "client-error": the apps' public relay routes
@@ -86,6 +86,7 @@ export function validFrames(frames: readonly unknown[], origin: string): Frame[]
     // The scheme is checked too: a same-origin blob: (or filesystem:) URL has the page's origin but an opaque path that
     // would keep any text verbatim; data: and javascript: have origin "null".
     if (url.protocol !== own.protocol || url.origin !== own.origin) continue;
+    if (url.pathname.length > BROWSER_MAX_PATH_CHARS) continue;
     kept.push({ fn: typeof fn === "string" && fn.trim() !== "" ? fn : "<anonymous>", path: url.pathname, line, col });
   }
   return kept;
