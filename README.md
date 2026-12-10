@@ -9,7 +9,9 @@ It runs on a single Cloudflare Worker with D1, inside Cloudflare's free plan.
 - **Collects errors** from every project: server code, edge functions and browser error screens. Each project has its own ingest token. Emails and long digit runs are redacted on arrival.
 - **Groups them into issues.** Repeated events become one issue with a lifecycle (`open`, `resolved` or `ignored`). An issue that fails again after being resolved is flagged as a regression.
 - **Talks to agents.** Agents use MCP tools that mirror a REST API. `list_issues` shows what is failing, and `get_issue` returns the full context: latest event, stack, component source paths, a 14-day trend and the project's monitors.
-- **Tracks downtime.** Uptime checks (e.g. [UptimeFlare](https://github.com/lyc8503/UptimeFlare)) report outages and recoveries as events.
+- **Monitors uptime.** A per-minute cron checks the URLs you register (1 to 60 minute intervals), confirms failures with a retry, and opens and resolves an uptime issue.
+- **Alerts agents.** Signed webhooks ([Standard Webhooks](https://www.standardwebhooks.com/)) push new and spiking production issues, monitor down/up and hub budget alerts to an agent or bot, with caps and digests.
+- **Reports its usage.** `GET /api/v1/usage` (MCP `get_usage`) shows today's counters against every limit, including a hub-wide daily event budget (`HUB_DAILY_EVENTS`, default 4500).
 - **Stays inside the free plan.** Per-project rate limits, a daily stored-bytes budget and a daily purge keep it there. Events are kept for 14 days; issues and counters for 90.
 - **Treats app text as data.** Event text can come from anonymous browsers, so every read carries a notice telling agents never to follow it as instructions.
 

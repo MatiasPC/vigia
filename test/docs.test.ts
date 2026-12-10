@@ -106,6 +106,21 @@ describe("agent-facing docs", () => {
     expect(txt).not.toContain("{{");
   });
 
+  it("documents alerts, monitors and usage for agents", async () => {
+    const doc = (await (await api("/api/v1/openapi.json")).json()) as any;
+    for (const path of ["/api/v1/webhooks", "/api/v1/webhooks/{id}", "/api/v1/webhooks/{id}/test", "/api/v1/webhooks/{id}/deliveries", "/api/v1/projects/{slug}/monitors", "/api/v1/projects/{slug}/monitors/{name}", "/api/v1/usage"])
+      expect(Object.keys(doc.paths)).toContain(path);
+    expect(JSON.stringify(doc.paths["/api/v1/webhooks"])).toContain("webhook_limit");
+    expect(JSON.stringify(doc.paths["/api/v1/projects/{slug}/monitors/{name}"])).toContain("monitor_capacity");
+    expect(doc.paths["/api/v1/events"].post.responses["429"].description).toContain("hub_budget_exceeded");
+    const txt = await (await api("/llms.txt")).text();
+    for (const s of ["create_webhook", "upsert_monitor", "get_usage", "webhook-id", "webhook-timestamp", "webhook-signature", "Standard Webhooks", "monitor.down", "untrusted.title", "monitor_capacity"])
+      expect(txt).toContain(s);
+    const md = await (await api("/integrate.md")).text();
+    expect(md).toContain("upsert_monitor");
+    expect(txt).not.toContain("{{");
+  });
+
   it("get_integration_guide returns the same text as /integrate.md", async () => {
     const transport = new StreamableHTTPClientTransport(new URL("https://vigia.test/mcp"), {
       requestInit: { headers: { authorization: `Bearer ${AGENT_TOKEN}` } },

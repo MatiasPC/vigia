@@ -9,7 +9,9 @@ import {
   IssuesQuery,
   ProjectCreate,
   ProjectPatch,
+  MonitorInput,
   TokenCreate,
+  WebhookCreate,
 } from "./schemas";
 import { VERSION } from "./version";
 
@@ -62,7 +64,11 @@ const VALIDATION = { "422": errorResponse("Invalid field; the message says what 
 const RETRY_AFTER = { "Retry-After": { description: "Seconds to wait before sending again.", schema: { type: "integer" } } };
 const LIMITS =
   `rate_limited: over ${RATE_LIMIT_PER_MINUTE} events/minute for this project. ` +
+  `hub_budget_exceeded: the hub's shared daily budget (HUB_DAILY_EVENTS, default 4500) is spent; every project is refused until 00:00 UTC. ` +
   `daily_budget_exceeded: over ${DAILY_EVENT_BUDGET} events this UTC day; refused until 00:00 UTC. Refused events are not stored or counted.`;
+const ADMIN_ONLY = { "403": errorResponse("wrong_token_type, or read_only_token: this route is admin-only and the read token (vgr_...) is refused.") };
+const webhookIdParam: Json = { name: "id", in: "path", required: true, description: "Webhook id from list_webhooks, e.g. 'whk_...'.", schema: { type: "string" } };
+const monitorNameParam: Json = { name: "name", in: "path", required: true, description: "Monitor name, unique in the project, e.g. 'web-home'.", schema: { type: "string" } };
 const NOT_FOUND = { "404": errorResponse("Unknown project, event or component.") };
 
 export function buildOpenApi(baseUrl: string): Json {
@@ -265,11 +271,87 @@ export function buildOpenApi(baseUrl: string): Json {
           responses: { "200": ok("The issue context pack."), ...COMMON_ERRORS, "404": errorResponse("issue_not_found: no issue with that id.") },
         },
       },
+      "/api/v1/webhooks": {
+        post: {
+          summary: "Create a webhook that receives signed alert POSTs (Standard Webhooks). Admin only. The whsec_ secret is returned once.",
+          security: agent,
+          requestBody: body(WebhookCreate),
+          responses: {
+            "201": ok("{webhook, secret}: the secret (whsec_...) is shown once.", { webhook: { id: "whk_...", url: "https://hooks.example.com/vigia", events: ["issue.new"], project: null }, secret: "whsec_..." }),
+            ...COMMON_ERRORS,
+            ...ADMIN_ONLY,
+            ...VALIDATION,
+            "409": errorResponse("webhook_limit: at most 20 active webhooks."),
+          },
+        },
+        get: { summary: "List webhooks (never their secrets) with the latest delivery of each. Admin only.", security: agent, responses: { "200": ok("{webhooks:[...]}"), ...COMMON_ERRORS, ...ADMIN_ONLY } },
+      },
+      "/api/v1/webhooks/{id}": {
+        delete: {
+          summary: "Delete a webhook and its delivery log. Admin only.",
+          security: agent,
+          parameters: [webhookIdParam],
+          responses: { "200": ok("{deleted:true, id}"), ...COMMON_ERRORS, ...ADMIN_ONLY, "404": errorResponse("Unknown webhook.") },
+        },
+      },
+      "/api/v1/webhooks/{id}/test": {
+        post: {
+          summary: "Send a signed test alert (type 'test') to the webhook now. Admin only.",
+          security: agent,
+          parameters: [webhookIdParam],
+          responses: { "200": ok("{status: delivered|failed, http_status}", { status: "delivered", http_status: 200 }), ...COMMON_ERRORS, ...ADMIN_ONLY, "404": errorResponse("Unknown webhook.") },
+        },
+      },
+      "/api/v1/webhooks/{id}/deliveries": {
+        get: {
+          summary: "Recent deliveries of a webhook (the last 100 are kept). Admin only.",
+          security: agent,
+          parameters: [webhookIdParam, { name: "limit", in: "query", required: false, description: "Default 20.", schema: { type: "integer" } }],
+          responses: { "200": ok("{deliveries:[{id, type, status, http_status, attempts, error, created_at}]}"), ...COMMON_ERRORS, ...ADMIN_ONLY, "404": errorResponse("Unknown webhook.") },
+        },
+      },
+      "/api/v1/projects/{slug}/monitors": {
+        get: {
+          summary: "List the project's uptime monitors with state (unknown, up, down) and recent incidents. The read token is allowed.",
+          security: agent,
+          parameters: [slugParam],
+          responses: { "200": ok("{notice, monitors:[...]}"), ...COMMON_ERRORS, ...NOT_FOUND },
+        },
+      },
+      "/api/v1/projects/{slug}/monitors/{name}": {
+        put: {
+          summary: "Create or update a monitor (idempotent by project and name). The hub requests the url on a schedule and alerts when it is down. Admin only.",
+          security: agent,
+          parameters: [slugParam, monitorNameParam],
+          requestBody: body(MonitorInput),
+          responses: {
+            "200": ok("{monitor, created:false}"),
+            "201": ok("{monitor, created:true}"),
+            ...COMMON_ERRORS,
+            ...NOT_FOUND,
+            ...VALIDATION,
+            "409": errorResponse("monitor_capacity: some minute would run more than 20 checks (hub-wide, 1200 an hour); or monitor_conflict: a concurrent request created the same monitor, retry."),
+          },
+        },
+        delete: {
+          summary: "Delete a monitor. Admin only.",
+          security: agent,
+          parameters: [slugParam, monitorNameParam],
+          responses: { "200": ok("{deleted:true, name}"), ...COMMON_ERRORS, ...NOT_FOUND },
+        },
+      },
+      "/api/v1/usage": {
+        get: {
+          summary: "Today's (UTC) usage against the limits: hub events and exceptions, per-project events, browser events and stored bytes, monitor checks, webhook deliveries. The read token is allowed.",
+          security: agent,
+          responses: { "200": ok("{day, hub, projects, monitors, deliveries_today}"), ...COMMON_ERRORS },
+        },
+      },
       "/mcp": {
         post: {
           summary: "MCP (Model Context Protocol) endpoint, Streamable HTTP, stateless. Not a REST resource: connect an MCP client with the agent token.",
           description:
-            "Tools: get_integration_guide, list_projects, get_project, create_project, create_ingest_token, upsert_components, list_issues, get_issue, list_events, get_event, list_event_groups, send_test_event. A session opened with AGENT_READ_TOKEN lists only list_projects, get_project, list_issues, get_issue, list_events, list_event_groups, get_event and get_integration_guide. Register with: claude mcp add --transport http vigia <hub>/mcp --header \"Authorization: Bearer <AGENT_TOKEN>\".",
+            "Tools: get_integration_guide, list_projects, get_project, create_project, create_ingest_token, upsert_components, list_issues, get_issue, list_events, get_event, list_event_groups, send_test_event, create_webhook, list_webhooks, delete_webhook, test_webhook, list_monitors, upsert_monitor, delete_monitor, get_usage. A session opened with AGENT_READ_TOKEN lists only list_projects, get_project, list_issues, get_issue, list_events, list_event_groups, get_event, list_monitors, get_usage and get_integration_guide. Register with: claude mcp add --transport http vigia <hub>/mcp --header \"Authorization: Bearer <AGENT_TOKEN>\".",
           security: agent,
           requestBody: { required: true, content: { "application/json": { schema: { type: "object", description: "JSON-RPC 2.0 message." } } } },
           responses: { "200": ok("JSON-RPC response (JSON or SSE)."), ...COMMON_ERRORS },
