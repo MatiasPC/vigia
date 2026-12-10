@@ -81,7 +81,7 @@ describe("browser keys", () => {
   });
 
   it("accepts the allowed origin forms", async () => {
-    const ok = ["https://terraza.example.com", "https://*.example.com", "http://localhost:*", "https://example.com:8443"];
+    const ok = ["https://shop.example.com", "https://*.example.com", "http://localhost:*", "https://example.com:8443"];
     const res = await agent("/api/v1/projects/shop/browser-keys", "POST", { allowed_origins: ok });
     expect(res.status).toBe(201);
     for (const p of ok) expect(() => parseOriginPattern(p)).not.toThrow();

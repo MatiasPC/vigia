@@ -59,8 +59,15 @@ export const AUTO_COMPONENTS_MAX = 200;
 // so anonymous traffic cannot spend the whole budget of the project's server-side reporting.
 export const BROWSER_RATE_LIMIT_PER_MINUTE = 20;
 export const BROWSER_DAILY_BUDGET = 300;
-// Their message is stored clipped to this many chars, on one line; their stack is dropped.
+// Their message is stored clipped to this many chars, on one line; their stack is dropped (except a browser-key
+// event's hub-built stack, below).
 export const BROWSER_MAX_MESSAGE_CHARS = 300;
+// POST /api/v1/browser-events (public browser keys, routes/browser-events.ts): the body cap, the frames kept, the
+// stored path's length, and the default pause (seconds) a 403 or 429 asks the page's v.js to keep.
+export const BROWSER_EVENT_MAX_BODY_BYTES = 8192;
+export const BROWSER_MAX_FRAMES = 10;
+export const BROWSER_MAX_PATH_CHARS = 200;
+export const BROWSER_PAUSE_SECONDS = 3600;
 // New browser issues a project may open per UTC day; the rest land in one overflow issue (services/issue-cap.ts).
 export const BROWSER_NEW_ISSUES_PER_DAY = 30;
 // Same for server-reported issues (their own count, independent of the browser one).

@@ -36,6 +36,11 @@ export async function requireProjectRow(db: D1Database, slug: string): Promise<P
   return row;
 }
 
+/** The project row with this id, or null (a browser key's project: services/browser-keys.ts). */
+export async function findProjectById(db: D1Database, id: string): Promise<ProjectRow | null> {
+  return (await db.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<ProjectRow>()) ?? null;
+}
+
 function insertToken(db: D1Database, projectId: string, id: string, label: string, hash: string, now: string) {
   return db
     .prepare("INSERT INTO ingest_tokens (id, project_id, token_hash, label, created_at) VALUES (?, ?, ?, ?, ?)")

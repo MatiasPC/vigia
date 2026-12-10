@@ -1,4 +1,4 @@
-import { BROWSER_MAX_MESSAGE_CHARS, REDACT_LOOKAHEAD_CHARS } from "../config";
+import { BROWSER_MAX_FRAMES, BROWSER_MAX_MESSAGE_CHARS, REDACT_LOOKAHEAD_CHARS } from "../config";
 import type { EventInput } from "../schemas";
 
 // Browser-relayed events are those whose metadata.origin is exactly "client-error": the apps' public relay routes
@@ -9,6 +9,8 @@ import type { EventInput } from "../schemas";
 export const BROWSER_ORIGIN = "client-error";
 /** The only metadata keys kept from a browser-relayed event (the relay's own fields). */
 const BROWSER_METADATA_KEYS = ["origin", "path", "digest", "ref", "route"] as const;
+/** A browser-key event (POST /api/v1/browser-events) also keeps the two fields the hub itself set on it. */
+const KEYED_METADATA_KEYS = [...BROWSER_METADATA_KEYS, "kind", "via"] as const;
 
 export type EventSource = "browser" | "server";
 
@@ -26,14 +28,67 @@ export function eventSource(metadata: Record<string, unknown>): EventSource {
  * (origin first), and the message pre-cut to what cutting it to BROWSER_MAX_MESSAGE_CHARS reads, so the budget does
  * not reserve chars that will never be stored. Its text is then stripped, clipped and redacted like any other event's
  * (services/ingest.ts), where line breaks and tabs collapse to one space.
+ *
+ * `keyed` is given only by POST /api/v1/browser-events (IngestOptions.browserKey): the event then keeps `kind` and
+ * `via` too, and the stack the hub built from validated frames (none when no frame was valid). A relayed event never
+ * gets either, whatever its metadata says.
  */
-export function reduceBrowserEvent(e: EventInput): EventInput {
+export function reduceBrowserEvent(e: EventInput, keyed?: { stack: string }): EventInput {
   const meta = e.metadata ?? {};
-  const kept = BROWSER_METADATA_KEYS.filter((k) => Object.hasOwn(meta, k)).map((k) => [k, meta[k]] as const);
+  const keys = keyed ? KEYED_METADATA_KEYS : BROWSER_METADATA_KEYS;
+  const kept = keys.filter((k) => Object.hasOwn(meta, k)).map((k) => [k, meta[k]] as const);
   return {
     ...e,
     message: e.message.slice(0, BROWSER_MAX_MESSAGE_CHARS + REDACT_LOOKAHEAD_CHARS),
-    stack: undefined,
+    stack: keyed && keyed.stack !== "" ? keyed.stack : undefined,
     metadata: Object.fromEntries(kept),
   };
+}
+
+/** One stack frame a browser-key event may carry, as kept: `path` is the file URL's pathname (no query, no hash). */
+export interface Frame {
+  fn: string;
+  path: string;
+  line: number;
+  col: number;
+}
+
+const FN_RE = /^[A-Za-z0-9_$.<>\[\] ]{0,80}$/;
+const MAX_POSITION = 1_000_000;
+const position = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= MAX_POSITION;
+
+/**
+ * The frames of a browser-key event worth keeping, at most BROWSER_MAX_FRAMES, in order. A frame is kept only when its
+ * `file` is a URL of `origin` itself (the request's allowed Origin), `line` and `col` are integers from 1 to 1,000,000,
+ * and `fn` is absent (kept as `<anonymous>`) or matches FN_RE. Anything else is dropped, never stored.
+ */
+export function validFrames(frames: readonly unknown[], origin: string): Frame[] {
+  let own: string;
+  try {
+    own = new URL(origin).origin;
+  } catch {
+    return [];
+  }
+  const kept: Frame[] = [];
+  for (const f of frames) {
+    if (kept.length >= BROWSER_MAX_FRAMES) break;
+    if (f === null || typeof f !== "object" || Array.isArray(f)) continue;
+    const { fn, file, line, col } = f as Record<string, unknown>;
+    if (typeof file !== "string" || !position(line) || !position(col)) continue;
+    if (fn !== undefined && fn !== null && (typeof fn !== "string" || !FN_RE.test(fn))) continue;
+    let url: URL;
+    try {
+      url = new URL(file);
+    } catch {
+      continue;
+    }
+    if (url.origin !== own) continue; // "null" for data:, blob: of another origin, javascript:...
+    kept.push({ fn: typeof fn === "string" && fn.trim() !== "" ? fn : "<anonymous>", path: url.pathname, line, col });
+  }
+  return kept;
+}
+
+/** The stack the hub stores for a browser-key event: one `    at fn (path:line:col)` line per kept frame. */
+export function buildStack(frames: readonly Frame[]): string {
+  return frames.map((f) => `    at ${f.fn} (${f.path}:${f.line}:${f.col})`).join("\n");
 }

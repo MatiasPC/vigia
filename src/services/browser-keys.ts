@@ -126,6 +126,7 @@ const cache = new Map<string, { row: BrowserKeyRow | null; expires: number }>();
 /** Test-only: forgets every cached lookup. */
 export function resetBrowserKeyCache(): void {
   cache.clear();
+  livePatterns = undefined;
 }
 
 /** The live (not revoked) key row for a `vgb_` key, or null. Cached up to 60 s per isolate. */
@@ -142,4 +143,33 @@ export async function findBrowserKey(db: D1Database, key: string, now: Date): Pr
   if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value as string);
   cache.set(hash, { row: row ?? null, expires: nowMs + CACHE_TTL_MS });
   return row ?? null;
+}
+
+/** The allowed origins of a key row (stored as a JSON array); a corrupt value allows nothing. */
+export function keyOrigins(row: Pick<BrowserKeyRow, "allowed_origins">): string[] {
+  try {
+    const v: unknown = JSON.parse(row.allowed_origins);
+    return Array.isArray(v) ? v.filter((p): p is string => typeof p === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+// A CORS preflight carries no body, so no key: it is answered for an origin some live key allows. The patterns of
+// every live key are read in one query and kept per isolate for CACHE_TTL_MS (a revoked key's origins go within that),
+// so a preflight storm costs at most one D1 read per isolate a minute. Bounded: keys are created by the admin only.
+const MAX_LIVE_KEYS = 1000;
+let livePatterns: { patterns: string[]; expires: number } | undefined;
+
+/** Whether any live (not revoked) browser key allows `origin`. Cached up to 60 s per isolate. */
+export async function anyKeyAllowsOrigin(db: D1Database, origin: string, now: Date): Promise<boolean> {
+  const nowMs = now.getTime();
+  if (!livePatterns || livePatterns.expires <= nowMs) {
+    const { results } = await db
+      .prepare("SELECT allowed_origins FROM browser_keys WHERE revoked_at IS NULL LIMIT ?")
+      .bind(MAX_LIVE_KEYS)
+      .all<Pick<BrowserKeyRow, "allowed_origins">>();
+    livePatterns = { patterns: results.flatMap(keyOrigins), expires: nowMs + CACHE_TTL_MS };
+  }
+  return originAllowed(livePatterns.patterns, origin);
 }

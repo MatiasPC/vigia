@@ -6,6 +6,7 @@ import { requireMcpAgent } from "./http/auth";
 import { buildMcpServer } from "./mcp/server";
 import { handleError, handleNotFound, logError } from "./http/errors";
 import { httpsOnly, refuseBrowserOrigin, securityHeaders } from "./http/security";
+import { browserEventRoutes } from "./routes/browser-events";
 import { browserKeyRoutes } from "./routes/browser-keys";
 import { eventRoutes } from "./routes/events";
 import { issueRoutes } from "./routes/issues";
@@ -24,6 +25,8 @@ app.use("*", securityHeaders);
 app.use("*", httpsOnly);
 
 app.route("/", publicRoutes);
+// Public and anonymous (a browser key in the body, checked against the Origin): mounted before the auth-guarded routes.
+app.route("/api/v1/browser-events", browserEventRoutes);
 app.route("/api/v1/projects/:slug/monitors", monitorRoutes);
 app.route("/api/v1/projects/:slug/browser-keys", browserKeyRoutes);
 app.route("/api/v1/projects", projectRoutes);

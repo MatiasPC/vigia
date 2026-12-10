@@ -143,12 +143,13 @@ type EventText = Pick<Prepared, "message" | "stack" | "environment" | "release" 
  * The stored free text of one event: invisible characters stripped, cut and redacted. The only place ingest hands
  * event text to the redactor. Service and component are normalized to [a-z0-9._:/-] and refs to [A-Za-z0-9_-]
  * during validation, so no invisible character survives in them either. A browser-relayed event (classified before
- * the redaction budget, see ingestEvents) keeps a one-line message of at most BROWSER_MAX_MESSAGE_CHARS and no stack.
+ * the redaction budget, see ingestEvents) keeps a one-line message of at most BROWSER_MAX_MESSAGE_CHARS and no stack,
+ * unless `keepBrowserStack` (a browser-key event, whose only stack is the one the hub built from validated frames).
  */
-function eventText(e: EventInput, browser: boolean): EventText {
+function eventText(e: EventInput, browser: boolean, keepBrowserStack = false): EventText {
   return {
     message: cleanCut(e.message, browser ? BROWSER_MAX_MESSAGE_CHARS : MAX_MESSAGE_CHARS, stripInvisible),
-    stack: e.stack === undefined || browser ? null : cleanCut(e.stack, MAX_STACK_CHARS, stripInvisibleKeepLines),
+    stack: e.stack === undefined || (browser && !keepBrowserStack) ? null : cleanCut(e.stack, MAX_STACK_CHARS, stripInvisibleKeepLines),
     environment: e.environment === undefined ? null : cleanCut(e.environment, MAX_ENVIRONMENT_CHARS, stripInvisible),
     // A release is an identifier (usually a commit sha, which often holds 7+ digits in a row): emails are
     // masked, digits are kept, like identifier-like metadata keys.
@@ -182,8 +183,8 @@ export function hubEventFingerprint(projectId: string, e: EventInput): Promise<s
   return eventFingerprint(projectId, e, eventText(e, false));
 }
 
-async function prepare(project: ProjectRow, e: EventInput, browser: boolean, now: Date): Promise<Prepared> {
-  const text = eventText(e, browser);
+async function prepare(project: ProjectRow, e: EventInput, browser: boolean, now: Date, keepBrowserStack = false): Promise<Prepared> {
+  const text = eventText(e, browser, keepBrowserStack);
   const occurredAt = clampOccurredAt(e.occurred_at, now);
   return {
     id: newId("evt"),
@@ -285,6 +286,12 @@ export interface IngestOptions {
   onAlerts?: (alerts: PendingAlert[]) => void;
   /** False for the test event: a refusal then never claims a once-a-day over marker (default true). */
   claimOver?: boolean;
+  /**
+   * Set only by POST /api/v1/browser-events (a public browser key): its browser events keep `stack`, the hub-built
+   * stack of validated frames ("" for none), and the metadata keys `kind` and `via`. Events relayed through
+   * /api/v1/events never set it, so they still store no stack (services/browser-events.ts reduceBrowserEvent).
+   */
+  browserKey?: { stack: string };
 }
 
 export async function ingestEvents(
@@ -293,12 +300,12 @@ export async function ingestEvents(
   _tokenId: string,
   body: unknown,
   now: Date = new Date(),
-  { hub = false, hubBudget = HUB_DAILY_EVENTS_DEFAULT, onAlerts, claimOver = true }: IngestOptions = {},
+  { hub = false, hubBudget = HUB_DAILY_EVENTS_DEFAULT, onAlerts, claimOver = true, browserKey }: IngestOptions = {},
 ): Promise<IngestResult> {
   const { events: received, namesRead } = validate(project, body, hub);
   // Classified as received, before anything is cut, and reduced before the redaction budget is shared out.
   const browser = received.map(isBrowserEvent);
-  const events = received.map((e, i) => (browser[i] ? reduceBrowserEvent(e) : e));
+  const events = received.map((e, i) => (browser[i] ? reduceBrowserEvent(e, browserKey) : e));
   const limit = await consumeRateLimit(db, project.id, events.length, now, browser.filter(Boolean).length, hubBudget, claimOver);
   if (!limit.ok) {
     if (limit.firstOverBudget && (limit.limit === "day" || limit.limit === "browser_day")) await storeBudgetAlert(db, project, now, limit.limit, onAlerts);
@@ -320,7 +327,7 @@ export async function ingestEvents(
     }
     throw refusalError(limit, hubBudget);
   }
-  return storeEvents(db, project, fitRedactionBudget(events, namesRead), now, { browser, onAlerts, hubWritten: hub });
+  return storeEvents(db, project, fitRedactionBudget(events, namesRead), now, { browser, onAlerts, hubWritten: hub, keepBrowserStack: browserKey !== undefined });
 }
 
 /** What storeHubEvents returns: the ingest result plus the id of each event's issue (one per fingerprint, in order). */
@@ -348,7 +355,8 @@ const EVENT_ROW_BYTES = `length(CAST(id || project_id || service || component ||
  * limited. `browser[i]` says whether events[i] is browser-relayed (absent: not). `pastStorageCap` (events the hub writes
  * itself: budget alerts, monitor outages) stores rows even when the day's stored-bytes budget is spent; their bytes are still added.
  * `hubWritten` (events the hub writes itself) exempts them from the new-issue cap. `onIssueIds` receives the id of
- * each fingerprint's issue, in order of first appearance.
+ * each fingerprint's issue, in order of first appearance. `keepBrowserStack` (browser-key events only) stores the
+ * browser events' hub-built stacks instead of dropping them.
  */
 async function storeEvents(
   db: D1Database,
@@ -361,11 +369,19 @@ async function storeEvents(
     hubWritten = false,
     onAlerts,
     onIssueIds,
-  }: { browser?: boolean[]; pastStorageCap?: boolean; hubWritten?: boolean; onAlerts?: (alerts: PendingAlert[]) => void; onIssueIds?: (ids: string[]) => void } = {},
+    keepBrowserStack = false,
+  }: {
+    browser?: boolean[];
+    pastStorageCap?: boolean;
+    hubWritten?: boolean;
+    onAlerts?: (alerts: PendingAlert[]) => void;
+    onIssueIds?: (ids: string[]) => void;
+    keepBrowserStack?: boolean;
+  } = {},
 ): Promise<IngestResult> {
   const nowIso = now.toISOString();
   const dayKey = dayRowKey(now);
-  const prepared = await Promise.all(events.map((e, i) => prepare(project, e, browser[i] ?? false, now)));
+  const prepared = await Promise.all(events.map((e, i) => prepare(project, e, browser[i] ?? false, now, keepBrowserStack)));
   if (!hubWritten) await capNewIssues(db, project.id, prepared, now); // the hub's own events never overflow
 
   const groups = new Map<string, Prepared[]>();
