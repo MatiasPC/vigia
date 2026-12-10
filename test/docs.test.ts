@@ -121,6 +121,24 @@ describe("agent-facing docs", () => {
     expect(txt).not.toContain("{{");
   });
 
+  it("documents browser keys and v.js for agents", async () => {
+    const doc = (await (await api("/api/v1/openapi.json")).json()) as any;
+    for (const path of ["/api/v1/projects/{slug}/browser-keys", "/api/v1/projects/{slug}/browser-keys/{id}", "/api/v1/browser-events"])
+      expect(Object.keys(doc.paths)).toContain(path);
+    expect(doc.paths["/api/v1/browser-events"].post.security).toEqual([]);
+    expect(Object.keys(doc.paths["/api/v1/browser-events"].post.responses)).toEqual(expect.arrayContaining(["204", "400", "403", "413", "429"]));
+    expect(doc.paths["/api/v1/browser-events"].post.requestBody.content).toHaveProperty("text/plain");
+    expect(doc.paths["/api/v1/projects/{slug}/browser-keys"].post.responses).toHaveProperty("422");
+    const txt = await (await api("/llms.txt")).text();
+    const md = await (await api("/integrate.md")).text();
+    for (const text of [txt, md]) {
+      for (const s of ["/api/v1/browser-events", "create_browser_key", "data-key", "x-vigia-pause", "origin_not_allowed"]) expect(text).toContain(s);
+      expect(text).not.toContain("{{");
+    }
+    for (const s of ["list_browser_keys", "revoke_browser_key", "browser_key_invalid"]) expect(txt).toContain(s);
+    for (const s of ["Static site or any page without a server relay", `${HUB}/v.js`, "script-src", "connect-src", "vigia check", "/api/client-error"]) expect(md).toContain(s);
+  });
+
   it("get_integration_guide returns the same text as /integrate.md", async () => {
     const transport = new StreamableHTTPClientTransport(new URL("https://vigia.test/mcp"), {
       requestInit: { headers: { authorization: `Bearer ${AGENT_TOKEN}` } },

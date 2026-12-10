@@ -11,6 +11,7 @@ import {
   ProjectPatch,
   MonitorInput,
   TokenCreate,
+  BrowserKeyCreate,
   WebhookCreate,
 } from "./schemas";
 import { VERSION } from "./version";
@@ -66,6 +67,7 @@ const LIMITS =
   `rate_limited: over ${RATE_LIMIT_PER_MINUTE} events/minute for this project. ` +
   `hub_budget_exceeded: the hub's shared daily budget (HUB_DAILY_EVENTS, default 4500) is spent; every project is refused until 00:00 UTC. ` +
   `daily_budget_exceeded: over ${DAILY_EVENT_BUDGET} events this UTC day; refused until 00:00 UTC. Refused events are not stored or counted.`;
+const PAUSE_HEADER = { "x-vigia-pause": { description: "Seconds the client must stay quiet (3600 by default, or Retry-After when larger).", schema: { type: "integer" } } };
 const ADMIN_ONLY = { "403": errorResponse("wrong_token_type, or read_only_token: this route is admin-only and the read token (vgr_...) is refused.") };
 const webhookIdParam: Json = { name: "id", in: "path", required: true, description: "Webhook id from list_webhooks, e.g. 'whk_...'.", schema: { type: "string" } };
 const monitorNameParam: Json = { name: "name", in: "path", required: true, description: "Monitor name, unique in the project, e.g. 'web-home'.", schema: { type: "string" } };
@@ -271,6 +273,54 @@ export function buildOpenApi(baseUrl: string): Json {
           responses: { "200": ok("The issue context pack."), ...COMMON_ERRORS, "404": errorResponse("issue_not_found: no issue with that id.") },
         },
       },
+      "/api/v1/projects/{slug}/browser-keys": {
+        post: {
+          summary: "Create a public browser key (vgb_...) for v.js. Admin only. The key is shown once; it is public by design (it only works from the allowed origins and can only report errors).",
+          security: agent,
+          parameters: [slugParam],
+          requestBody: body(BrowserKeyCreate),
+          responses: {
+            "201": ok("{id, key, allowed_origins, label}: the key (vgb_...) is shown once.", { id: "bk_...", key: "vgb_...", allowed_origins: ["https://shop.example.com"] }),
+            ...COMMON_ERRORS,
+            ...ADMIN_ONLY,
+            "404": errorResponse("Unknown project."),
+            "422": errorResponse("allowed_origins must hold 1 to 10 origins: 'https://host[:port]' (no path, no trailing slash), 'https://*.example.com' (subdomains only, not the bare domain) or exactly 'http://localhost:*'. Any other http:// origin, a path, a query or userinfo is refused."),
+          },
+        },
+        get: { summary: "List a project's browser keys (id, label, allowed origins, revoked_at; never the key). Admin only.", security: agent, parameters: [slugParam], responses: { "200": ok("{browser_keys:[...]}"), ...COMMON_ERRORS, ...ADMIN_ONLY, "404": errorResponse("Unknown project.") } },
+      },
+      "/api/v1/projects/{slug}/browser-keys/{id}": {
+        delete: {
+          summary: "Revoke a browser key; it stops being accepted within a minute. Admin only. To answer abuse, revoke and create a new key.",
+          security: agent,
+          parameters: [slugParam, { name: "id", in: "path", required: true, description: "Browser key id from list_browser_keys, e.g. 'bk_...'.", schema: { type: "string" } }],
+          responses: { "200": ok("{revoked:true, id}"), ...COMMON_ERRORS, ...ADMIN_ONLY, "404": errorResponse("browser_key_not_found.") },
+        },
+      },
+      "/api/v1/browser-events": {
+        post: {
+          summary: "Report one browser error with a public browser key. No bearer token: the key in the body is checked against the request's Origin. Sent by v.js.",
+          description:
+            "Body: JSON text, sent as text/plain (application/json also works), at most 8 KB. Stored as service 'web', component 'browser', severity error, source browser: it counts against the browser budget (300 a day, 20 a minute per project) and the cap of 30 new issues a day. The stack is rebuilt by the hub from at most 10 frames whose file is on the request's own Origin. Every 403 and 429 carries x-vigia-pause (seconds, default 3600): send nothing for that long. CORS: access-control-allow-origin echoes the Origin only when the key allows it.",
+          security: [],
+          requestBody: {
+            required: true,
+            content: {
+              "text/plain": {
+                schema: { type: "string", description: "JSON text: {key, message, frames?: [{fn, file, line, col}], path?, release?, environment?, kind?: 'error'|'unhandledrejection'}." },
+                example: '{"key":"vgb_...","message":"x is undefined","path":"/cart","release":"1.4.2","environment":"production","kind":"error"}',
+              },
+            },
+          },
+          responses: {
+            "204": { description: "Accepted. No body." },
+            "400": errorResponse("invalid_json or invalid_body."),
+            "403": { ...errorResponse("browser_key_invalid (unknown or revoked key) or origin_not_allowed (Origin missing or not allowed for the key)."), headers: PAUSE_HEADER },
+            "413": errorResponse("payload_too_large: the body exceeds 8192 bytes."),
+            "429": { ...errorResponse("Refused by the browser, hub or minute limit (rate_limited, daily_budget_exceeded, hub_budget_exceeded)."), headers: { ...RETRY_AFTER, ...PAUSE_HEADER } },
+          },
+        },
+      },
       "/api/v1/webhooks": {
         post: {
           summary: "Create a webhook that receives signed alert POSTs (Standard Webhooks). Admin only. The whsec_ secret is returned once.",
@@ -352,7 +402,7 @@ export function buildOpenApi(baseUrl: string): Json {
         post: {
           summary: "MCP (Model Context Protocol) endpoint, Streamable HTTP, stateless. Not a REST resource: connect an MCP client with the agent token.",
           description:
-            "Tools: get_integration_guide, list_projects, get_project, create_project, create_ingest_token, upsert_components, list_issues, get_issue, list_events, get_event, list_event_groups, send_test_event, create_webhook, list_webhooks, delete_webhook, test_webhook, list_monitors, upsert_monitor, delete_monitor, get_usage. A session opened with AGENT_READ_TOKEN lists only list_projects, get_project, list_issues, get_issue, list_events, list_event_groups, get_event, list_monitors, get_usage and get_integration_guide. Register with: claude mcp add --transport http vigia <hub>/mcp --header \"Authorization: Bearer <AGENT_TOKEN>\".",
+            "Tools: get_integration_guide, list_projects, get_project, create_project, create_ingest_token, upsert_components, list_issues, get_issue, list_events, get_event, list_event_groups, send_test_event, create_browser_key, list_browser_keys, revoke_browser_key, create_webhook, list_webhooks, delete_webhook, test_webhook, list_monitors, upsert_monitor, delete_monitor, get_usage. A session opened with AGENT_READ_TOKEN lists only list_projects, get_project, list_issues, get_issue, list_events, list_event_groups, get_event, list_monitors, get_usage and get_integration_guide. Register with: claude mcp add --transport http vigia <hub>/mcp --header \"Authorization: Bearer <AGENT_TOKEN>\".",
           security: agent,
           requestBody: { required: true, content: { "application/json": { schema: { type: "object", description: "JSON-RPC 2.0 message." } } } },
           responses: { "200": ok("JSON-RPC response (JSON or SSE)."), ...COMMON_ERRORS },

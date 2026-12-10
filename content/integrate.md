@@ -619,6 +619,22 @@ process.on("unhandledRejection", (reason) => {
 
 Registering an `unhandledRejection` listener disables Node's default crash, so these handlers must **preserve the existing behavior**: report and flush, then exit as Node would have. If the project already registers its own handlers (for example to keep a bot alive on purpose), keep its behavior and only add the `reportError` call; never swallow what was previously fatal. Add `reportUnexpected` (with `{ plainErrorsExpected: false }`) to request handlers, job runners and integration `catch` blocks. For long-running jobs, `await flushVigia()` before the process exits. Load `.env` the way the project already does (`dotenv`, `--env-file`).
 
+### 6e. Static site or any page without a server relay
+
+For a static site, a SPA with no backend, or any page that has no server route to relay errors through, use the hub's browser script. Next.js apps keep their same-origin `/api/client-error` relay from 6a/6b (it needs no key); they may use `v.js` instead if they prefer one tag over a route.
+
+1. Create a browser key (admin token only). The key is public by design: it works only from the allowed origins and can only report errors. It is shown once.
+   `create_browser_key {slug: "shop", allowed_origins: ["https://shop.example.com"]}` (REST: `POST {{BASE_URL}}/api/v1/projects/shop/browser-keys`). Allowed origins: 1 to 10 of `https://host[:port]` (no path, no trailing slash), `https://*.example.com` (subdomains only, not the bare domain) or exactly `http://localhost:*`. Anything else (another `http://` origin, a path, a query, userinfo) gives 422.
+2. Add the script to the base layout, before `</head>` or at the end of `<body>`:
+   ```html
+   <script src="{{BASE_URL}}/v.js" data-key="vgb_..." data-release="1.0.0" data-env="production" defer></script>
+   ```
+   `data-release` and `data-env` are optional (`data-env` defaults to `production`). It reports uncaught errors and unhandled rejections from the page's own origin, ignores `Script error.`, ResizeObserver noise and browser-extension errors, sends at most 5 per page load, and never throws into the page. After a 403 or 429 (`x-vigia-pause` header) it stays quiet for that many seconds (3600 by default), remembered in localStorage `vigia-pause`.
+3. If the site sets a Content-Security-Policy, allow the hub origin `{{BASE_URL}}` in both `script-src` (to load `v.js`) and `connect-src` (to send errors).
+4. Check on the live site (or a page on an allowed origin): open the browser console and run `setTimeout(() => { throw new Error("vigia check") })`, then `list_issues {project: "shop"}`; it shows within a minute. If nothing appears, look at the console and network tab for `POST /api/v1/browser-events`: `403 origin_not_allowed` means the page's origin is not in `allowed_origins`, `403 browser_key_invalid` means the key is wrong or revoked.
+
+Events arrive as service `web`, component `browser`, via `POST {{BASE_URL}}/api/v1/browser-events`. They count against the browser budget (300 a day, 20 a minute per project) and the cap of 30 new issues a day; the stack is rebuilt by the hub from same-origin frames. If a key is abused, `revoke_browser_key {slug, id}` and create a new one. Register `web` / `browser` in the catalog (step 3) if it is missing.
+
 ## 7. Health endpoint
 
 If the app has no health endpoint, add `GET /api/health` (any framework). Contract:
