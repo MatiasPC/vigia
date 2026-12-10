@@ -8,7 +8,7 @@ function randomHex(byteCount: number): string {
   return toHex(crypto.getRandomValues(new Uint8Array(byteCount)));
 }
 
-export function newId(prefix: "prj" | "tok" | "cmp" | "evt" | "iss" | "whk" | "msg" | "mon" | "inc"): string {
+export function newId(prefix: "prj" | "tok" | "cmp" | "evt" | "iss" | "whk" | "msg" | "mon" | "inc" | "bk"): string {
   return `${prefix}_${randomHex(16)}`;
 }
 
@@ -16,6 +16,19 @@ export function generateIngestToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   const b64 = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   return `vgi_${b64}`;
+}
+
+const ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+/** A public browser key: vgb_ + 32 chars of [A-Za-z0-9], drawn without modulo bias (bytes >= 248 are discarded). */
+export function generateBrowserKey(): string {
+  let out = "";
+  while (out.length < 32) {
+    for (const b of crypto.getRandomValues(new Uint8Array(48))) {
+      if (b < 248 && out.length < 32) out += ALNUM[b % 62];
+    }
+  }
+  return `vgb_${out}`;
 }
 
 export function shortRef(): string {

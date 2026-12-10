@@ -4,7 +4,8 @@ import type { Bindings } from "../env";
 import { ApiError, errorBody } from "../http/errors";
 import { withNotice } from "../lib/notice";
 import { renderGuide } from "../routes/public";
-import { ComponentsUpsert, EventsQuery, GroupsQuery, IssuesQuery, MonitorInput, ProjectCreate, TokenCreate, WebhookCreate, monitorName } from "../schemas";
+import { BrowserKeyCreate, ComponentsUpsert, EventsQuery, GroupsQuery, IssuesQuery, MonitorInput, ProjectCreate, TokenCreate, WebhookCreate, monitorName } from "../schemas";
+import { createBrowserKey, listBrowserKeys, revokeBrowserKey } from "../services/browser-keys";
 import { upsertComponents } from "../services/components";
 import { getEvent, listEvents, sendTestEvent } from "../services/events";
 import { listGroups } from "../services/groups";
@@ -225,6 +226,39 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
       run(async () => {
         const { status, http_status } = await sendTestDelivery(db, await getWebhookRow(db, id));
         return { status, http_status };
+      }),
+  );
+
+  server.registerTool(
+    "create_browser_key",
+    {
+      description:
+        "Creates a public browser key (vgb_...) for a project, for the v.js snippet that reports browser errors. It is safe to ship in a page: it only works from the allowed origins and can only report errors. Shown only once. Required: slug, allowed_origins (1 to 10 of 'https://shop.example.com', 'https://*.example.com' or 'http://localhost:*'). Optional: label.",
+      inputSchema: z.object({ slug, ...BrowserKeyCreate.shape }),
+    },
+    ({ slug, ...input }) => run(() => createBrowserKey(db, slug, input)),
+  );
+
+  server.registerTool(
+    "list_browser_keys",
+    {
+      description: "Lists a project's browser keys (id, label, allowed origins, revoked_at; never the key itself).",
+      inputSchema: z.object({ slug }),
+      annotations: { readOnlyHint: true },
+    },
+    ({ slug }) => run(async () => ({ browser_keys: await listBrowserKeys(db, slug) })),
+  );
+
+  server.registerTool(
+    "revoke_browser_key",
+    {
+      description: "Revokes a browser key; it stops being accepted within a minute. Example: slug 'shop', id 'bk_...' from list_browser_keys.",
+      inputSchema: z.object({ slug, id: z.string().min(1).describe("Browser key id, e.g. 'bk_...'") }),
+    },
+    ({ slug, id }) =>
+      run(async () => {
+        await revokeBrowserKey(db, slug, id);
+        return { revoked: true, id };
       }),
   );
 

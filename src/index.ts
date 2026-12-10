@@ -6,6 +6,7 @@ import { requireMcpAgent } from "./http/auth";
 import { buildMcpServer } from "./mcp/server";
 import { handleError, handleNotFound, logError } from "./http/errors";
 import { httpsOnly, refuseBrowserOrigin, securityHeaders } from "./http/security";
+import { browserKeyRoutes } from "./routes/browser-keys";
 import { eventRoutes } from "./routes/events";
 import { issueRoutes } from "./routes/issues";
 import { monitorRoutes } from "./routes/monitors";
@@ -24,6 +25,7 @@ app.use("*", httpsOnly);
 
 app.route("/", publicRoutes);
 app.route("/api/v1/projects/:slug/monitors", monitorRoutes);
+app.route("/api/v1/projects/:slug/browser-keys", browserKeyRoutes);
 app.route("/api/v1/projects", projectRoutes);
 app.route("/api/v1/events", eventRoutes);
 app.route("/api/v1/issues", issueRoutes);

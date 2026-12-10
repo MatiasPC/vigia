@@ -215,6 +215,15 @@ export const WebhookCreate = z.object({
   project: z.string().min(1).describe("Optional. Project slug to limit the webhook to; default every project.").optional(),
 });
 
+export const BrowserKeyCreate = z.object({
+  label: z.string().min(1).max(80).describe("Optional. A name for the key, e.g. 'web'. Default 'browser'.").optional(),
+  allowed_origins: z
+    .array(z.string().min(1).max(200))
+    .min(1, "allowed_origins needs at least one origin")
+    .max(10, "allowed_origins takes at most 10 origins")
+    .describe("Origins the key works from: 'https://shop.example.com', 'https://*.example.com' or 'http://localhost:*'. 1 to 10."),
+});
+
 export const MonitorInput = z.object({
   url: httpUrl("url")
     .max(2000)

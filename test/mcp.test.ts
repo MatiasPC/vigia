@@ -9,6 +9,7 @@ beforeEach(resetDb);
 afterEach(() => vi.restoreAllMocks());
 
 const ALL_TOOLS = [
+  "create_browser_key",
   "create_ingest_token",
   "create_project",
   "create_webhook",
@@ -19,12 +20,14 @@ const ALL_TOOLS = [
   "get_issue",
   "get_project",
   "get_usage",
+  "list_browser_keys",
   "list_event_groups",
   "list_events",
   "list_issues",
   "list_monitors",
   "list_projects",
   "list_webhooks",
+  "revoke_browser_key",
   "send_test_event",
   "test_webhook",
   "upsert_components",
