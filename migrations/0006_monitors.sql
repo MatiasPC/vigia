@@ -1,5 +1,5 @@
--- The final UPDATE closes issues that old external uptime reporters opened (service 'uptime'): the hub owns uptime now.
--- (No comment may precede it: tests find it by its leading UPDATE issues.)
+-- The final statement, UPDATE issues, closes the issues that external uptime reporters opened (service 'uptime'): the hub owns uptime now.
+-- Keep it the last statement, starting with UPDATE issues and with no comment before it: tests find it by that prefix.
 -- Uptime monitors the hub checks itself (one row per project and name) and the incidents they open.
 CREATE TABLE monitors (
   id TEXT PRIMARY KEY,

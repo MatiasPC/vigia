@@ -39,6 +39,7 @@ Every call below exists as an MCP tool and as REST. With MCP, use the tool. With
 Read the codebase and decide the catalog. Every event carries a `service` and a `component`, and these names become the shared vocabulary for errors and user feedback, so choose them with care.
 
 - **service** = the layer: `web`, `api`, `bot`, `email`, `cron`, `edge`, `db`...
+- The service name `uptime` is reserved for Vigía's monitors (step 11): app events with `service: "uptime"` are stored but never alert. Pick another name.
 - **component** = a concrete part inside a service: `home`, `login`, `whatsapp-send`, `brevo-sync`, `import-csv`, `stripe-webhook`. One component per cohesive piece of code you might want to fix on its own.
 - Rules for both: lowercase; pattern `^[a-z0-9][a-z0-9._:/-]*$`; at most 80 characters. The catalog rejects any other name with 422. Event names are normalized instead (step 6), so an error is never lost over its name, but sanitize dynamic values anyway (`safeComponent` in step 6) so events match their catalog rows.
 - Each component needs a **one-line description** (what it does, at most 300 characters) and optionally its source `paths` (at most 20).

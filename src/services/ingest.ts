@@ -283,6 +283,8 @@ export interface IngestOptions {
    * server errors opened past a limit and of the project's budget alert, and the hub budget running out.
    */
   onAlerts?: (alerts: PendingAlert[]) => void;
+  /** False for the test event: a refusal then never claims a once-a-day over marker (default true). */
+  claimOver?: boolean;
 }
 
 export async function ingestEvents(
@@ -291,13 +293,13 @@ export async function ingestEvents(
   _tokenId: string,
   body: unknown,
   now: Date = new Date(),
-  { hub = false, hubBudget = HUB_DAILY_EVENTS_DEFAULT, onAlerts }: IngestOptions = {},
+  { hub = false, hubBudget = HUB_DAILY_EVENTS_DEFAULT, onAlerts, claimOver = true }: IngestOptions = {},
 ): Promise<IngestResult> {
   const { events: received, namesRead } = validate(project, body, hub);
   // Classified as received, before anything is cut, and reduced before the redaction budget is shared out.
   const browser = received.map(isBrowserEvent);
   const events = received.map((e, i) => (browser[i] ? reduceBrowserEvent(e) : e));
-  const limit = await consumeRateLimit(db, project.id, events.length, now, browser.filter(Boolean).length, hubBudget);
+  const limit = await consumeRateLimit(db, project.id, events.length, now, browser.filter(Boolean).length, hubBudget, claimOver);
   if (!limit.ok) {
     if (limit.firstOverBudget && (limit.limit === "day" || limit.limit === "browser_day")) await storeBudgetAlert(db, project, now, limit.limit, onAlerts);
     // The hub's budget is no project's: its alert is handed to the caller (no event row: the hub is out of budget).

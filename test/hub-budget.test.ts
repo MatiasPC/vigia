@@ -14,7 +14,7 @@ import type { PendingAlert } from "../src/services/alerts";
 import { sendTestEvent } from "../src/services/events";
 import { hubDailyEvents } from "../src/services/hub-budget";
 import { ingestEvents } from "../src/services/ingest";
-import { consumeRateLimit } from "../src/services/ratelimit";
+import { consumeRateLimit, dayRowKey } from "../src/services/ratelimit";
 import { purgeExpired } from "../src/services/retention";
 import { AGENT_TOKEN, api, meteredDb, resetDb } from "./helpers";
 
@@ -70,14 +70,14 @@ describe("global hub budget", () => {
     const opts = { hubBudget: 3 };
     // 2 of 3 used: the day is not full, so refusals are never answered by the per-isolate memory; they reach D1.
     await ingestEvents(env.DB, a, "t", [ok, ok], T, opts);
-    expect((await refusal(ingestEvents(env.DB, a, "t", [ok, ok], T, opts))).code).toBe("hub_budget_exceeded"); // claims `over`
+    expect((await refusal(ingestEvents(env.DB, a, "t", [ok, ok], T, opts))).code).toBe("hub_budget_exceeded"); // too big for the 1 left: no claim
     const m = meteredDb();
     const chatter = { ...ok, type: "log", severity: "info" }; // an error would open an issue past the limit (a write)
     expect((await refusal(ingestEvents(m.db, b, "t", [chatter, chatter], T, opts))).code).toBe("hub_budget_exceeded");
     expect(m.statements()).toBeGreaterThan(0); // answered by D1, not the memo
     expect(m.rowsWritten()).toBe(0);
     expect(await hubCount("2026-12-02")).toBe(2);
-    expect(await hubCount("2026-12-02", "over")).not.toBeNull();
+    expect(await hubCount("2026-12-02", "over")).toBeNull(); // the budget is not spent, so no marker
   });
 
   it("requests accepted in the same minute add up in the hub's day row", async () => {
@@ -117,6 +117,47 @@ describe("global hub budget", () => {
     expect(await consumeRateLimit(env.DB, b.id, 3, T, 0, 2)).toMatchObject({ ok: false, limit: "hub_day", firstOverBudget: true });
     expect(await consumeRateLimit(env.DB, b.id, 3, T, 0, 2)).toMatchObject({ ok: false, limit: "hub_day", firstOverBudget: false });
     expect(await consumeRateLimit(env.DB, a.id, 3, T, 0, 2)).toMatchObject({ ok: false, limit: "hub_day", firstOverBudget: false });
+  });
+
+  it("a batch larger than what remains is refused without claiming the alert; the exhausted budget claims it", async () => {
+    const T = new Date("2026-12-11T10:00:00.000Z");
+    const onAlerts = vi.fn<(a: PendingAlert[]) => void>();
+    const opts = { hubBudget: 5, onAlerts };
+    await ingestEvents(env.DB, a, "t", [ok, ok, ok], T, opts);
+    onAlerts.mockClear();
+    // 2 left: a batch of 4 is refused (429) but the budget is not spent, so no marker and no alert.
+    expect(await consumeRateLimit(env.DB, b.id, 4, T, 0, 5)).toMatchObject({ ok: false, limit: "hub_day", firstOverBudget: false });
+    expect(await hubCount("2026-12-11", "over")).toBeNull();
+    expect((await refusal(ingestEvents(env.DB, b, "t", [ok, ok, ok, ok], T, opts))).code).toBe("hub_budget_exceeded");
+    expect(onAlerts.mock.calls.flat(2).filter((x) => x.kind === "hub_budget")).toEqual([]);
+    // A smaller request is still accepted, and fills the budget.
+    expect((await ingestEvents(env.DB, b, "t", [ok, ok], T, opts)).accepted).toBe(2);
+    // Now truly exhausted: the next refusal claims and alerts, once.
+    expect((await refusal(ingestEvents(env.DB, b, "t", ok, T, opts))).code).toBe("hub_budget_exceeded");
+    expect((await refusal(ingestEvents(env.DB, a, "t", ok, T, opts))).code).toBe("hub_budget_exceeded");
+    expect(onAlerts.mock.calls.flat(2).filter((x) => x.kind === "hub_budget")).toEqual([{ kind: "hub_budget", day: "2026-12-11", budget: 5 }]);
+  });
+
+  it("a refused test event does not use up the day's budget alerts: the next real request raises them", async () => {
+    const day = new Date().toISOString().slice(0, 10);
+    // Hub: spent. (2000 is above every budget the other tests in this file leave in the per-isolate memory.)
+    await env.DB.prepare("INSERT INTO hub_usage (day, key, count) VALUES (?, 'events', 2000)").bind(day).run();
+    expect((await refusal(sendTestEvent(env.DB, a, { hubBudget: 2000 }))).code).toBe("hub_budget_exceeded");
+    expect(await hubCount(day, "over")).toBeNull();
+    const onAlerts = vi.fn<(a: PendingAlert[]) => void>();
+    expect((await refusal(ingestEvents(env.DB, a, "t", ok, new Date(), { hubBudget: 2000, onAlerts }))).code).toBe("hub_budget_exceeded");
+    expect(onAlerts.mock.calls.flat(2).filter((x) => x.kind === "hub_budget")).toEqual([{ kind: "hub_budget", day, budget: 2000 }]);
+
+    // Project: its day budget spent. The test event is refused without the marker; the real request claims it and alerts.
+    await env.DB.prepare("INSERT INTO rate_limits (project_id, minute, count) VALUES (?, ?, ?)").bind(b.id, dayRowKey(new Date()), DAILY_EVENT_BUDGET).run();
+    await env.DB.prepare("DELETE FROM hub_usage").run();
+    expect((await refusal(sendTestEvent(env.DB, b, { hubBudget: 3000 }))).code).toBe("daily_budget_exceeded");
+    const marker = () => env.DB.prepare("SELECT count(*) AS n FROM rate_limits WHERE project_id = ? AND minute = ?").bind(b.id, `day:${day}:over`).first<{ n: number }>();
+    expect((await marker())!.n).toBe(0);
+    const alerts: PendingAlert[] = [];
+    expect((await refusal(ingestEvents(env.DB, b, "t", ok, new Date(), { hubBudget: 3000, onAlerts: (x) => alerts.push(...x) }))).code).toBe("daily_budget_exceeded");
+    expect(alerts.some((x) => x.kind === "issue" && x.touch.component === "ingest-budget")).toBe(true);
+    expect((await marker())!.n).toBe(1);
   });
 
   it("reports hub_day before the project's own limits", async () => {

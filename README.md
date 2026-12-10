@@ -31,7 +31,7 @@ The hub serves its own agent-facing docs:
 ## Stack
 
 - TypeScript on **Cloudflare Workers**, with **Hono** for routing and **zod** for validation.
-- **Cloudflare D1** (SQLite) for storage. A daily **Cron Trigger** runs retention.
+- **Cloudflare D1** (SQLite) for storage. A **Cron Trigger** runs every minute (monitor checks), and the retention purge runs at 03:17 UTC.
 - **MCP** via `@modelcontextprotocol/server` (Streamable HTTP at `/mcp`).
 - **vitest** with `@cloudflare/vitest-plugin`, so tests run inside the Workers runtime.
 - **wrangler** for local development, migrations and deploys.

@@ -171,6 +171,20 @@ describe("notify", () => {
     expect(types().every((t) => t === "issue.new" || t === "issue.spike")).toBe(true);
   });
 
+  /** A touch of an issue first seen two days ago: young issues never spike. */
+  const aged = (t: IssueTouch): IssueTouch => ({ ...t, firstSeen: new Date(NOW.getTime() - 48 * 3_600_000).toISOString() });
+
+  it("a new issue that keeps repeating within its first 24 h alerts once as new and never as a spike", async () => {
+    await createHook();
+    const { f, types } = receiver();
+    const first = await ingest(shop, [err("Brand new failure")]);
+    await notify(env, first, { fetch: f, now: NOW, hubUrl: HUB });
+    const later = new Date(NOW.getTime() + 30 * 60_000);
+    const more = await ingest(shop, Array.from({ length: 10 }, () => err("Brand new failure")), later);
+    await notify(env, more, { fetch: f, now: later, hubUrl: HUB });
+    expect(types()).toEqual(["issue.new"]);
+  });
+
   /** 1 event per hour over the previous 24 hours, 6 in the current one: 6 >= 5 and 6 >= 3 x 24 / 24, a spike. */
   async function seedSpike(touch: IssueTouch) {
     const hour = NOW.toISOString().slice(0, 13);
@@ -190,7 +204,7 @@ describe("notify", () => {
     const touch = issueTouch(first!);
     await seedSpike(touch);
 
-    const again: PendingAlert = { kind: "issue", touch: { ...touch, isNew: false, eventCount: 30 } };
+    const again: PendingAlert = { kind: "issue", touch: { ...aged(touch), isNew: false, eventCount: 30 } };
     const { f, calls } = receiver();
     expect(await notify(env, [again], { fetch: f, now: NOW, hubUrl: HUB })).toMatchObject({ sent: 1, suppressed: 0 });
     expect(calls).toHaveLength(1);
@@ -215,7 +229,7 @@ describe("notify", () => {
     expect(touch).toMatchObject({ environment: "production", severity: "warning" });
     await seedSpike(touch);
     const { f, calls } = receiver();
-    const again: PendingAlert = { kind: "issue", touch: { ...touch, isNew: false, eventCount: 30 } };
+    const again: PendingAlert = { kind: "issue", touch: { ...aged(touch), isNew: false, eventCount: 30 } };
     expect(await notify(env, [again], { fetch: f, now: NOW, hubUrl: HUB })).toEqual({ sent: 0, failed: 0, skipped: 0, suppressed: 1 });
     expect(calls).toHaveLength(0);
     const row = await env.DB.prepare("SELECT last_notified FROM issues WHERE id = ?").bind(touch.issueId).first<{ last_notified: string }>();

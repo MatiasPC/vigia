@@ -65,7 +65,8 @@ export const dayRowKey = (now: Date) => `day:${now.toISOString().slice(0, 10)}`;
  * together), the project's per-minute limit and daily budget and the browser events' own (all must fit). A refused
  * request writes nothing (its events are not counted), except the single marker row of the refusal that runs a day
  * budget out. When several limits refuse, the one that lasts longest is reported: hub day, project day, browser day,
- * project minute, browser minute.
+ * project minute, browser minute. With `claimOver` false (the test event) a refusal never claims a once-a-day over
+ * marker nor is remembered, so a real request still raises that day's alert.
  */
 export async function consumeRateLimit(
   db: D1Database,
@@ -74,6 +75,7 @@ export async function consumeRateLimit(
   now: Date,
   browser = 0,
   hubBudget: number = HUB_DAILY_EVENTS_DEFAULT,
+  claimOver = true,
 ): Promise<RateLimitDecision> {
   const iso = now.toISOString();
   const minute = minuteBucket(iso);
@@ -128,16 +130,19 @@ export async function consumeRateLimit(
   // The state read and the refused insert ran in one transaction, so the state says which limit refused.
   const s = state?.results[0];
   if ((s?.hub_count ?? 0) + n > hubBudget) {
-    if ((s?.hub_count ?? 0) >= hubBudget) refusedHubDay = { day, budget: hubBudget };
-    return refusal("hub_day", now, !s?.hub_over && (await claimHubOver(db, day)));
+    // The alert is claimed only once the budget is truly spent (no room for even one event); a batch merely larger
+    // than what remains is refused without it. The memory below skips claims, so it is set only when one was possible.
+    const exhausted = (s?.hub_count ?? 0) >= hubBudget;
+    if (exhausted && claimOver) refusedHubDay = { day, budget: hubBudget };
+    return refusal("hub_day", now, claimOver && exhausted && !s?.hub_over && (await claimHubOver(db, day)));
   }
   if (s?.over || (s?.day_count ?? 0) + n > DAILY_EVENT_BUDGET) {
-    refusedDay.set(projectId, day);
-    return refusal("day", now, !s?.over && (await claimOverMarker(db, projectId, keys[5]!)));
+    if (claimOver) refusedDay.set(projectId, day);
+    return refusal("day", now, claimOver && !s?.over && (await claimOverMarker(db, projectId, keys[5]!)));
   }
   if (browser > 0 && (s?.browser_over || (s?.browser_day ?? 0) + browser > BROWSER_DAILY_BUDGET)) {
-    refusedBrowserDay.set(projectId, day);
-    return refusal("browser_day", now, !s?.browser_over && (await claimOverMarker(db, projectId, keys[6]!)));
+    if (claimOver) refusedBrowserDay.set(projectId, day);
+    return refusal("browser_day", now, claimOver && !s?.browser_over && (await claimOverMarker(db, projectId, keys[6]!)));
   }
   // A batch that does not fit leaves room for a smaller one: remember only a full minute.
   if (browser > 0 && (s?.minute_count ?? 0) + n <= RATE_LIMIT_PER_MINUTE) {

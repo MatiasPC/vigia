@@ -117,6 +117,8 @@ export const ALERT_COUNTER_RETENTION_DAYS = 2;
 
 // Uptime monitors (services/monitors.ts). Each monitor runs every interval minutes in its own slot; at most
 // MONITORS_PER_MINUTE checks may be due in any one minute (60 / interval checks an hour each, 1200 an hour in all).
+// Cost note: a flapping monitor writes about 25-30 D1 rows per down/up pair, and monitor alerts are uncapped by design,
+// so a 1-minute monitor flapping all day can cost about 10k rows. Prefer 5+ minute intervals for unstable targets.
 export const MONITOR_INTERVALS = [1, 5, 15, 30, 60] as const;
 export const MONITOR_DEFAULT_INTERVAL = 15;
 export const MONITOR_DEFAULT_TIMEOUT_MS = 10000;

@@ -158,8 +158,9 @@ export async function sendTestEvent(
   { hubBudget }: { hubBudget?: number } = {},
 ): Promise<{ event_id: string; ref: string; fingerprint: string }> {
   const event = { service: RESERVED_SERVICE, component: "connection-test", type: "log", severity: "info", message: "Vigía connection test", environment: "test" };
-  // No onAlerts: test events are info and never alert (a hub_budget refusal here is reported by real traffic too).
-  const result = await ingestEvents(db, project, "test-event", event, new Date(), { hub: true, hubBudget });
+  // No onAlerts: test events are info and never alert. claimOver false: a refused test event must not use up the
+  // day's once-a-day budget alert (hub or project); the next real request claims it and raises it.
+  const result = await ingestEvents(db, project, "test-event", event, new Date(), { hub: true, hubBudget, claimOver: false });
   const id = result.ids[0];
   if (!id) {
     throw new ApiError(

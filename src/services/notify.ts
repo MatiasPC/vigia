@@ -81,12 +81,14 @@ const HOURLY_COUNTER_SQL = `INSERT INTO alert_counters (project_id, key, count)
 
 const MARK_NEW_SQL = "UPDATE issues SET last_notified = json_set(last_notified, '$.new', ?2) WHERE id = ?1";
 
-function classify(t: IssueTouch): "new" | "spike" | null {
+function classify(t: IssueTouch, now: Date): "new" | "spike" | null {
   if (t.service === "uptime") return null; // monitors alert as monitor.*
   if (severityRank(t.severity) < severityRank("error")) return null; // info and warning never alert, new or spiking
   const production = t.environment === "production";
   if (t.isNew) return production || t.service === RESERVED_SERVICE ? "new" : null;
-  return production ? "spike" : null;
+  // A young issue was already announced as new, and its 24 h baseline is 0 by construction: never a spike yet.
+  if (!production || now.getTime() - Date.parse(t.firstSeen) < 24 * 3_600_000) return null;
+  return "spike";
 }
 
 function issueBody(t: IssueTouch, hubUrl: string) {
@@ -131,6 +133,7 @@ export async function notify(env: Bindings, alerts: PendingAlert[], opts: Notify
 }
 
 async function run(db: D1Database, alerts: PendingAlert[], opts: NotifyOptions, report: NotifyReport): Promise<void> {
+  const now = opts.now ?? new Date();
   // Rule 1: which alerts may become messages. Most ingest requests raise none, and then cost no D1 at all.
   const candidates: Candidate[] = [];
   const spikeSeen = new Set<string>();
@@ -138,7 +141,7 @@ async function run(db: D1Database, alerts: PendingAlert[], opts: NotifyOptions, 
     if (a.kind === "monitor") candidates.push({ kind: "monitor", change: a.change });
     else if (a.kind === "hub_budget") candidates.push({ kind: "hub", day: a.day, budget: a.budget });
     else {
-      const kind = classify(a.touch);
+      const kind = classify(a.touch, now);
       if (kind === null || (kind === "spike" && spikeSeen.has(a.touch.issueId))) report.suppressed++;
       else {
         if (kind === "spike") spikeSeen.add(a.touch.issueId);
@@ -150,7 +153,6 @@ async function run(db: D1Database, alerts: PendingAlert[], opts: NotifyOptions, 
   // With no active webhook, nothing is counted or marked: caps are spent only on alerts someone can receive.
   const hooks = await listActiveWebhookRows(db);
   if (hooks.length === 0) return;
-  const now = opts.now ?? new Date();
   const timestamp = now.toISOString();
   const today = timestamp.slice(0, 10);
   const hour = hourBucket(timestamp);

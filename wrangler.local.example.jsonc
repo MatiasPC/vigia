@@ -16,5 +16,5 @@
     }
   ],
   "build": { "command": "node scripts/embed.mjs", "watch_dir": ["src", "content", "snippets"] },
-  "triggers": { "crons": ["17 3 * * *"] }
+  "triggers": { "crons": ["* * * * *"] }
 }
