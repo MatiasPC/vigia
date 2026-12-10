@@ -7,7 +7,7 @@ import { AGENT_TOKEN, api } from "./helpers";
 const HUB = env.PUBLIC_URL;
 
 describe("agent-facing docs", () => {
-  it("integrate.md covers the ten steps and never leaks a placeholder", async () => {
+  it("integrate.md covers the eleven steps and never leaks a placeholder", async () => {
     const md = await (await api("/integrate.md")).text();
     expect(md).not.toContain("app_ref");
     expect(md).toContain("metadata?, ref?");

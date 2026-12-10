@@ -47,7 +47,7 @@ npm run dev                # http://localhost:8787
 npm test
 ```
 
-Deploy with `npx wrangler d1 migrations apply vigia --remote`, then `npm run deploy`. Set `AGENT_TOKEN` (and optionally `AGENT_READ_TOKEN`) as Worker secrets.
+Copy `wrangler.local.example.jsonc` to `wrangler.local.jsonc` (git-ignored) and fill in your ids, then run `npm run db:migrate:remote` and `npm run deploy`. Set `AGENT_TOKEN` (and optionally `AGENT_READ_TOKEN`) as Worker secrets.
 
 ## License
 

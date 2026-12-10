@@ -328,6 +328,7 @@ export function buildOpenApi(baseUrl: string): Json {
             "200": ok("{monitor, created:false}"),
             "201": ok("{monitor, created:true}"),
             ...COMMON_ERRORS,
+            ...ADMIN_ONLY,
             ...NOT_FOUND,
             ...VALIDATION,
             "409": errorResponse("monitor_capacity: some minute would run more than 20 checks (hub-wide, 1200 an hour); or monitor_conflict: a concurrent request created the same monitor, retry."),
@@ -337,7 +338,7 @@ export function buildOpenApi(baseUrl: string): Json {
           summary: "Delete a monitor. Admin only.",
           security: agent,
           parameters: [slugParam, monitorNameParam],
-          responses: { "200": ok("{deleted:true, name}"), ...COMMON_ERRORS, ...NOT_FOUND },
+          responses: { "200": ok("{deleted:true, name}"), ...COMMON_ERRORS, ...ADMIN_ONLY, ...NOT_FOUND },
         },
       },
       "/api/v1/usage": {
