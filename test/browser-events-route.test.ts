@@ -124,6 +124,10 @@ describe("POST /api/v1/browser-events", () => {
       frame({ file: "https://evil.example.com/app.js" }), // another origin
       frame({ file: `${SITE}.evil.com/app.js` }), // look-alike origin
       frame({ file: "data:text/javascript,alert(1)" }), // data: URL
+      frame({ file: `data:text/html,<img src=x onerror="alert(1)">` }),
+      frame({ file: `blob:${SITE}/<img src=x onerror="alert(1)"> it's "quoted"` }), // same-origin blob: (opaque path)
+      frame({ file: `blob:${SITE}/0f9c2b1e-1111-4a2b-9c3d-123456789abc` }),
+      frame({ file: `filesystem:${SITE}/temporary/app.js` }), // filesystem: URL
       frame({ file: "javascript:alert(1)" }),
       frame({ file: "not a url" }),
       frame({ file: "http://shop.example.com/app.js" }), // same host, other scheme
@@ -166,6 +170,15 @@ describe("POST /api/v1/browser-events", () => {
     expect(m.statements()).toBe(1);
     expect(m.rowsWritten()).toBe(0);
     expect(await writes()).toBe(0);
+  });
+
+  it("echoes the matched origin lowercased in access-control-allow-origin, not the raw header", async () => {
+    const res = await send(event(), { origin: "https://SHOP.Example.COM" });
+    expect(res.status).toBe(204);
+    expect(res.headers.get("access-control-allow-origin")).toBe(SITE);
+    const pre = await send(undefined, { method: "OPTIONS", origin: "HTTPS://Shop.example.com" });
+    expect(pre.status).toBe(204);
+    expect(pre.headers.get("access-control-allow-origin")).toBe(SITE);
   });
 
   it("a disallowed or missing Origin gets 403 origin_not_allowed with a pause and no access-control-allow-origin (Review Focus #5)", async () => {

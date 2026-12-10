@@ -59,16 +59,17 @@ const position = (v: unknown): v is number => Number.isInteger(v) && (v as numbe
 
 /**
  * The frames of a browser-key event worth keeping, at most BROWSER_MAX_FRAMES, in order. A frame is kept only when its
- * `file` is a URL of `origin` itself (the request's allowed Origin), `line` and `col` are integers from 1 to 1,000,000,
+ * `file` is an http(s) URL of `origin` itself (the request's allowed Origin), with the Origin's own scheme, `line` and `col` are integers from 1 to 1,000,000,
  * and `fn` is absent (kept as `<anonymous>`) or matches FN_RE. Anything else is dropped, never stored.
  */
 export function validFrames(frames: readonly unknown[], origin: string): Frame[] {
-  let own: string;
+  let own: URL;
   try {
-    own = new URL(origin).origin;
+    own = new URL(origin);
   } catch {
     return [];
   }
+  if (own.protocol !== "http:" && own.protocol !== "https:") return [];
   const kept: Frame[] = [];
   for (const f of frames) {
     if (kept.length >= BROWSER_MAX_FRAMES) break;
@@ -82,7 +83,9 @@ export function validFrames(frames: readonly unknown[], origin: string): Frame[]
     } catch {
       continue;
     }
-    if (url.origin !== own) continue; // "null" for data:, blob: of another origin, javascript:...
+    // The scheme is checked too: a same-origin blob: (or filesystem:) URL has the page's origin but an opaque path that
+    // would keep any text verbatim; data: and javascript: have origin "null".
+    if (url.protocol !== own.protocol || url.origin !== own.origin) continue;
     kept.push({ fn: typeof fn === "string" && fn.trim() !== "" ? fn : "<anonymous>", path: url.pathname, line, col });
   }
   return kept;

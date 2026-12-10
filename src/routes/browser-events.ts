@@ -80,7 +80,7 @@ browserEventRoutes.options("/", async (c) => {
   const origin = c.req.header("origin");
   if (!origin || !(await anyKeyAllowsOrigin(c.env.DB, origin, new Date()))) return badOrigin(c);
   return c.body(null, 204, {
-    ...cors(origin),
+    ...cors(origin.toLowerCase()),
     "access-control-allow-methods": "POST",
     "access-control-allow-headers": "content-type",
     "access-control-max-age": "86400",
@@ -115,7 +115,7 @@ browserEventRoutes.post("/", async (c) => {
   const key = await findBrowserKey(c.env.DB, input.key, now);
   if (!key) return badKey(c);
   if (!originAllowed(keyOrigins(key), origin)) return badOrigin(c);
-  const allowed = cors(origin);
+  const allowed = cors(origin.toLowerCase()); // the origin as matched (originAllowed lowercases), not the raw header
   const project = await keyProject(c.env.DB, key.project_id, now);
   if (!project) return badKey(c);
 
