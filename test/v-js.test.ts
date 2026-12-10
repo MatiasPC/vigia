@@ -16,6 +16,7 @@ type Beacon = { url: string; blob: Blob };
 type Fetched = { url: string; init: any };
 interface Opts {
   beacon?: boolean;
+  noFetch?: boolean;
   fetchRes?: () => Promise<any>;
   pause?: string;
   dataset?: Record<string, string>;
@@ -35,10 +36,10 @@ function setup(o: Opts = {}) {
   const document = { currentScript: { src: `${HUB}/v.js`, dataset: { key: "vgb_" + "a".repeat(32), release: "r1", env: "staging", ...o.dataset } } };
   const window = { addEventListener: (t: string, h: (e: any) => void) => { handlers[t] = h; } };
   const location = { origin: PAGE, pathname: "/cart", search: "?secret=1" };
-  new Function("window", "document", "navigator", "localStorage", "fetch", "location", src)(window, document, navigator, localStorage, fetch, location);
+  new Function("window", "document", "navigator", "localStorage", "fetch", "location", src)(window, document, navigator, localStorage, o.noFetch ? undefined : fetch, location);
   return { handlers, beacons, fetched, store, error: handlers.error!, reject: handlers.unhandledrejection! };
 }
-const body = async (b: Beacon) => JSON.parse(await b.blob.text());
+const fbody = (f: Fetched) => JSON.parse(f.init.body);
 const err = (message: string, stack = CHROME, filename = `${PAGE}/static/a.js`) => ({ message, filename, error: { stack } });
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -47,13 +48,14 @@ describe("v.js", () => {
     expect(new TextEncoder().encode(src).length).toBeLessThan(3072);
   });
 
-  it("sends one beacon with key, release, env, path without query and Chrome frames, same-origin only", async () => {
+  it("sends one request with key, release, env, path without query and Chrome frames, same-origin only", async () => {
     const v = setup();
     v.error(err("boom"));
-    expect(v.beacons).toHaveLength(1);
-    expect(v.beacons[0]!.url).toBe(`${HUB}/api/v1/browser-events`);
-    expect(v.beacons[0]!.blob.type).toBe("text/plain");
-    expect(await body(v.beacons[0]!)).toEqual({
+    expect(v.fetched).toHaveLength(1);
+    expect(v.beacons).toHaveLength(0);
+    expect(v.fetched[0]!.url).toBe(`${HUB}/api/v1/browser-events`);
+    expect(v.fetched[0]!.init.headers).toEqual({ "content-type": "text/plain" });
+    expect(fbody(v.fetched[0]!)).toEqual({
       key: "vgb_" + "a".repeat(32),
       message: "boom",
       path: "/cart",
@@ -71,7 +73,7 @@ describe("v.js", () => {
   it("parses Firefox/Safari frames", async () => {
     const v = setup();
     v.error(err("boom", FIREFOX));
-    expect((await body(v.beacons[0]!)).frames).toEqual([
+    expect((fbody(v.fetched[0]!)).frames).toEqual([
       { fn: "doThing", file: `${PAGE}/static/a.js`, line: 10, col: 5 },
       { fn: "", file: `${PAGE}/static/b.js`, line: 20, col: 7 },
     ]);
@@ -81,7 +83,7 @@ describe("v.js", () => {
     const v = setup();
     const stack = Array.from({ length: 15 }, (_, i) => `    at f${i} (${PAGE}/a.js:${i + 1}:1)`).join("\n");
     v.error(err("x".repeat(500), stack));
-    const b = await body(v.beacons[0]!);
+    const b = fbody(v.fetched[0]!);
     expect(b.frames).toHaveLength(10);
     expect(b.message).toHaveLength(300);
   });
@@ -89,7 +91,7 @@ describe("v.js", () => {
   it("reports unhandled rejections with kind unhandledrejection", async () => {
     const v = setup();
     v.reject({ reason: { message: "nope", stack: CHROME } });
-    const b = await body(v.beacons[0]!);
+    const b = fbody(v.fetched[0]!);
     expect(b.kind).toBe("unhandledrejection");
     expect(b.message).toBe("nope");
     expect(b.frames).toHaveLength(3);
@@ -104,7 +106,7 @@ describe("v.js", () => {
     v.error(err("x", CHROME, "safari-extension://abc/content.js"));
     v.error(err("x", "    at f (chrome-extension://abc/c.js:1:1)", ""));
     v.error(err("ResizeObserver loop completed with undelivered notifications."));
-    expect(v.beacons).toHaveLength(0);
+    expect(v.fetched).toHaveLength(0);
   });
 
   it("sends a repeated message + path once per load", () => {
@@ -112,23 +114,23 @@ describe("v.js", () => {
     v.error(err("same"));
     v.error(err("same"));
     v.error(err("other"));
-    expect(v.beacons).toHaveLength(2);
+    expect(v.fetched).toHaveLength(2);
   });
 
   it("sends at most 5 per load", () => {
     const v = setup();
     for (let i = 0; i < 9; i++) v.error(err(`m${i}`));
-    expect(v.beacons).toHaveLength(5);
+    expect(v.fetched).toHaveLength(5);
   });
 
   it("does nothing without a key", () => {
     const v = setup({ dataset: { key: "" } });
     v.error?.(err("boom"));
-    expect(v.beacons).toHaveLength(0);
+    expect(v.fetched).toHaveLength(0);
   });
 
-  it("falls back to fetch without sendBeacon; a 429 with x-vigia-pause stores a deadline and silences the next send", async () => {
-    const v = setup({ beacon: false, fetchRes: () => Promise.resolve({ status: 429, headers: new Headers({ "x-vigia-pause": "120" }) }) });
+  it("prefers fetch even when sendBeacon exists; a 429 with x-vigia-pause stores a deadline and silences the next send", async () => {
+    const v = setup({ fetchRes: () => Promise.resolve({ status: 429, headers: new Headers({ "x-vigia-pause": "120" }) }) });
     v.error(err("one"));
     expect(v.fetched).toHaveLength(1);
     expect(v.fetched[0]!.url).toBe(`${HUB}/api/v1/browser-events`);
@@ -144,7 +146,7 @@ describe("v.js", () => {
 
   it("pauses 3600 s on a 403 without header and on a rejected fetch (no CORS header on 403)", async () => {
     for (const res of [() => Promise.resolve({ status: 403, headers: new Headers() }), () => Promise.reject(new TypeError("Failed to fetch"))]) {
-      const v = setup({ beacon: false, fetchRes: res });
+      const v = setup({ fetchRes: res });
       v.error(err("one"));
       await tick();
       const left = Number(v.store["vigia-pause"]) - Date.now();
@@ -154,7 +156,7 @@ describe("v.js", () => {
   });
 
   it("does not pause on a 204", async () => {
-    const v = setup({ beacon: false });
+    const v = setup();
     v.error(err("one"));
     await tick();
     expect(v.store["vigia-pause"]).toBeUndefined();
@@ -164,10 +166,10 @@ describe("v.js", () => {
     expect(setup({ pause: String(Date.now() + 60_000) }).error).toBeDefined();
     const paused = setup({ pause: String(Date.now() + 60_000) });
     paused.error(err("a"));
-    expect(paused.beacons).toHaveLength(0);
+    expect(paused.fetched).toHaveLength(0);
     const over = setup({ pause: String(Date.now() - 1000) });
     over.error(err("a"));
-    expect(over.beacons).toHaveLength(1);
+    expect(over.fetched).toHaveLength(1);
   });
 
   it("never throws into the page, even when storage, beacon or fetch throw", () => {
@@ -175,7 +177,52 @@ describe("v.js", () => {
     expect(() => v.error(err("a"))).not.toThrow();
     expect(() => v.error(null)).not.toThrow();
     expect(() => v.error({ get message() { throw new Error("x"); } })).not.toThrow();
-    const f = setup({ beacon: false, throwStorage: true, fetchRes: () => Promise.reject(new Error("x")) });
+    const f = setup({ throwStorage: true, fetchRes: () => Promise.reject(new Error("x")) });
     expect(() => f.error(err("a"))).not.toThrow();
+  });
+
+  it("falls back to sendBeacon only when fetch is missing", async () => {
+    const v = setup({ noFetch: true });
+    v.error(err("one"));
+    expect(v.fetched).toHaveLength(0);
+    expect(v.beacons).toHaveLength(1);
+    expect(v.beacons[0]!.blob.type).toBe("text/plain");
+    expect(JSON.parse(await v.beacons[0]!.blob.text()).message).toBe("one");
+  });
+
+  it("(a) a failing fetch chain never raises its own unhandledrejection", async () => {
+    // headers: null makes the then-handler throw; vitest fails the run on any unhandled rejection
+    const v = setup({ fetchRes: () => Promise.resolve({ status: 429, headers: null }) });
+    v.error(err("one"));
+    await tick();
+    await tick();
+    expect(v.fetched).toHaveLength(1);
+  });
+
+  it("(b) parses Safari/Firefox frames whose function name has spaces", () => {
+    const v = setup();
+    v.error(err("boom", `global code@${PAGE}/a.js:1:1\nfoo bar@${PAGE}/b.js:2:3`));
+    expect(fbody(v.fetched[0]!).frames).toEqual([
+      { fn: "global code", file: `${PAGE}/a.js`, line: 1, col: 1 },
+      { fn: "foo bar", file: `${PAGE}/b.js`, line: 2, col: 3 },
+    ]);
+  });
+
+  it("(c) a null or undefined rejection reason sends 'unhandled rejection'", () => {
+    const v = setup();
+    v.reject({ reason: null });
+    expect(fbody(v.fetched[0]!).message).toBe("unhandled rejection");
+    const w = setup();
+    w.reject({ reason: undefined });
+    expect(fbody(w.fetched[0]!).message).toBe("unhandled rejection");
+  });
+
+  it("(d) strips query and hash from frame file URLs", () => {
+    const v = setup();
+    v.error(err("boom", `    at f (${PAGE}/a.js?token=secret#x:4:5)\nf@${PAGE}/b.js?v=1:6:7`));
+    expect(fbody(v.fetched[0]!).frames).toEqual([
+      { fn: "f", file: `${PAGE}/a.js`, line: 4, col: 5 },
+      { fn: "f", file: `${PAGE}/b.js`, line: 6, col: 7 },
+    ]);
   });
 });
