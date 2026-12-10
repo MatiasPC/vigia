@@ -15,5 +15,6 @@
     }
   ],
   "build": { "command": "node scripts/embed.mjs", "watch_dir": ["src", "content", "snippets"] },
+  "assets": { "directory": "./assets" },
   "triggers": { "crons": ["* * * * *"] }
 }

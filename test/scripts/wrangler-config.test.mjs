@@ -32,6 +32,11 @@ describe("wrangler.jsonc", () => {
     const example = JSON.parse(stripComments(readFileSync(new URL("../../wrangler.local.example.jsonc", import.meta.url), "utf8")));
     expect(example.triggers).toEqual(config.triggers);
   });
+  it("serves ./assets (v.js) as static assets, and the local config example does too", () => {
+    expect(config.assets).toEqual({ directory: "./assets" });
+    const example = JSON.parse(stripComments(readFileSync(new URL("../../wrangler.local.example.jsonc", import.meta.url), "utf8")));
+    expect(example.assets).toEqual(config.assets);
+  });
   it("is a public template: no personal URL, placeholder database id", () => {
     expect(config.vars?.PUBLIC_URL).toBeUndefined();
     expect(config.d1_databases[0].database_id).toBe("00000000-0000-0000-0000-000000000000");
