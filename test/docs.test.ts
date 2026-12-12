@@ -136,7 +136,7 @@ describe("agent-facing docs", () => {
       expect(text).not.toContain("{{");
     }
     for (const s of ["list_browser_keys", "revoke_browser_key", "browser_key_invalid"]) expect(txt).toContain(s);
-    for (const s of ["Static site or any page without a server relay", `${HUB}/v.js`, "script-src", "connect-src", "vigia check", "/api/client-error"]) expect(md).toContain(s);
+    for (const s of ["Browser errors with `v.js` (every web app with a browser UI)", "## 12. Go live: confirm it in production", `${HUB}/v.js`, "script-src", "connect-src", "vigia check", "/api/client-error"]) expect(md).toContain(s);
   });
 
   it("get_integration_guide returns the same text as /integrate.md", async () => {

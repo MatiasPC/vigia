@@ -65,9 +65,9 @@ The hub requests a URL on a schedule (one cron, every minute) and alerts when it
 - Capacity: 20 checks a minute and 1200 an hour, hub-wide. Past it, 409 monitor_capacity (use a longer interval or delete one); a concurrent create gives 409 monitor_conflict (retry).
 - A failure is re-checked once before monitor.down. Reasons (best effort): dns, tls, timeout, connection, `http <code>`. Any success sends monitor.up and resolves the uptime issue.
 
-## Browser keys and v.js (pages without a server relay)
+## Browser keys and v.js (uncaught browser errors, every web app)
 
-For a static site or any page without a server route, a public browser key lets the page report its own errors. Admin token only: create_browser_key {slug, allowed_origins, label?} (REST: POST /api/v1/projects/{slug}/browser-keys), list_browser_keys, revoke_browser_key {slug, id}. The key (`vgb_...`) is shown once and is public by design: it is safe in page source because it works only from the allowed origins and can only report errors.
+A public browser key lets a page report its own uncaught errors (event handlers, timers, rejected promises), which error screens never see: use it in every web app, and in a Next.js app alongside the /api/client-error relay. Admin token only: create_browser_key {slug, allowed_origins, label?} (REST: POST /api/v1/projects/{slug}/browser-keys), list_browser_keys, revoke_browser_key {slug, id}. The key (`vgb_...`) is shown once and is public by design: it is safe in page source because it works only from the allowed origins and can only report errors.
 
 - allowed_origins: 1 to 10 of `https://shop.example.com[:port]` (no path, no trailing slash), `https://*.example.com` (any subdomain, not the bare domain) or the one literal local-development pattern given in integrate.md (6e). Any other http:// origin, a path, a query or userinfo gives 422.
 - Add the script: `<script src="{{BASE_URL}}/v.js" data-key="vgb_..." data-release="1.4.2" data-env="production" defer></script>`. If the site has a Content-Security-Policy, allow {{BASE_URL}} in `script-src` and `connect-src`.
