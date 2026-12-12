@@ -106,6 +106,17 @@ describe("agent-facing docs", () => {
     expect(txt).not.toContain("{{");
   });
 
+  it("documents changing an issue's status for agents", async () => {
+    const doc = (await (await api("/api/v1/openapi.json")).json()) as any;
+    const patch = doc.paths["/api/v1/issues/{id}"].patch;
+    expect(Object.keys(patch.responses)).toEqual(expect.arrayContaining(["200", "400", "401", "403", "404"]));
+    expect(JSON.stringify(patch.requestBody)).toContain("ignore_for");
+    const txt = await (await api("/llms.txt")).text();
+    for (const s of ["update_issue", "PATCH /api/v1/issues/{id}", "ignore_for"]) expect(txt).toContain(s);
+    const md = await (await api("/integrate.md")).text();
+    expect(md).toContain("update_issue");
+  });
+
   it("documents alerts, monitors and usage for agents", async () => {
     const doc = (await (await api("/api/v1/openapi.json")).json()) as any;
     for (const path of ["/api/v1/webhooks", "/api/v1/webhooks/{id}", "/api/v1/webhooks/{id}/test", "/api/v1/webhooks/{id}/deliveries", "/api/v1/projects/{slug}/monitors", "/api/v1/projects/{slug}/monitors/{name}", "/api/v1/usage"])

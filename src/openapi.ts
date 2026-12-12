@@ -6,6 +6,7 @@ import {
   EventIn,
   EventsQuery,
   GroupsQuery,
+  IssueStatusUpdate,
   IssuesQuery,
   ProjectCreate,
   ProjectPatch,
@@ -272,6 +273,21 @@ export function buildOpenApi(baseUrl: string): Json {
           parameters: [{ name: "id", in: "path", required: true, description: "Issue id from list_issues.", schema: { type: "string" } }],
           responses: { "200": ok("The issue context pack."), ...COMMON_ERRORS, "404": errorResponse("issue_not_found: no issue with that id.") },
         },
+        patch: {
+          summary:
+            "Change an issue's status: 'resolved' (a later event from a different release reopens it as a regression), 'ignored' (optionally ignore_for, e.g. '7d'; the next event after it reopens the issue) or 'open'. Admin only: the read token (vgr_...) gets 403. Returns the same pack as GET, with the new status.",
+          security: agent,
+          parameters: [{ name: "id", in: "path", required: true, description: "Issue id from list_issues.", schema: { type: "string" } }],
+          requestBody: body(IssueStatusUpdate),
+          responses: {
+            "200": ok("The issue context pack with the new status."),
+            "400": errorResponse("invalid_json: the body is not valid JSON."),
+            "401": COMMON_ERRORS["401"],
+            "403": ADMIN_ONLY["403"],
+            "404": errorResponse("issue_not_found: no issue with that id."),
+            ...VALIDATION,
+          },
+        },
       },
       "/api/v1/projects/{slug}/browser-keys": {
         post: {
@@ -402,7 +418,7 @@ export function buildOpenApi(baseUrl: string): Json {
         post: {
           summary: "MCP (Model Context Protocol) endpoint, Streamable HTTP, stateless. Not a REST resource: connect an MCP client with the agent token.",
           description:
-            "Tools: get_integration_guide, list_projects, get_project, create_project, create_ingest_token, upsert_components, list_issues, get_issue, list_events, get_event, list_event_groups, send_test_event, create_browser_key, list_browser_keys, revoke_browser_key, create_webhook, list_webhooks, delete_webhook, test_webhook, list_monitors, upsert_monitor, delete_monitor, get_usage. A session opened with AGENT_READ_TOKEN lists only list_projects, get_project, list_issues, get_issue, list_events, list_event_groups, get_event, list_monitors, get_usage and get_integration_guide. Register with: claude mcp add --transport http vigia <hub>/mcp --header \"Authorization: Bearer <AGENT_TOKEN>\".",
+            "Tools: get_integration_guide, list_projects, get_project, create_project, create_ingest_token, upsert_components, list_issues, get_issue, update_issue, list_events, get_event, list_event_groups, send_test_event, create_browser_key, list_browser_keys, revoke_browser_key, create_webhook, list_webhooks, delete_webhook, test_webhook, list_monitors, upsert_monitor, delete_monitor, get_usage. A session opened with AGENT_READ_TOKEN lists only list_projects, get_project, list_issues, get_issue, list_events, list_event_groups, get_event, list_monitors, get_usage and get_integration_guide. Register with: claude mcp add --transport http vigia <hub>/mcp --header \"Authorization: Bearer <AGENT_TOKEN>\".",
           security: agent,
           requestBody: { required: true, content: { "application/json": { schema: { type: "object", description: "JSON-RPC 2.0 message." } } } },
           responses: { "200": ok("JSON-RPC response (JSON or SSE)."), ...COMMON_ERRORS },

@@ -1,16 +1,16 @@
 import type { McpServer, CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Bindings } from "../env";
-import { ApiError, errorBody } from "../http/errors";
+import { ApiError, errorBody, fromZod } from "../http/errors";
 import { withNotice } from "../lib/notice";
 import { renderGuide } from "../routes/public";
-import { BrowserKeyCreate, ComponentsUpsert, EventsQuery, GroupsQuery, IssuesQuery, MonitorInput, ProjectCreate, TokenCreate, WebhookCreate, monitorName } from "../schemas";
+import { BrowserKeyCreate, ComponentsUpsert, EventsQuery, GroupsQuery, IssueStatusUpdate, IssuesQuery, MonitorInput, ProjectCreate, TokenCreate, WebhookCreate, monitorName } from "../schemas";
 import { createBrowserKey, listBrowserKeys, revokeBrowserKey } from "../services/browser-keys";
 import { upsertComponents } from "../services/components";
 import { getEvent, listEvents, sendTestEvent } from "../services/events";
 import { listGroups } from "../services/groups";
 import { hubDailyEvents } from "../services/hub-budget";
-import { getIssue, listIssues } from "../services/issues";
+import { getIssue, listIssues, updateIssueStatus } from "../services/issues";
 import { deleteMonitor, listMonitors, upsertMonitor } from "../services/monitors";
 import { createWebhook, deleteWebhook, getWebhookRow, listWebhooks, sendTestDelivery } from "../services/webhooks";
 import { createProject, createToken, getProject, listProjects, requireProjectRow } from "../services/projects";
@@ -137,6 +137,21 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
       annotations: { readOnlyHint: true },
     },
     ({ id }) => run(async () => withNotice(await getIssue(db, id))),
+  );
+
+  server.registerTool(
+    "update_issue",
+    {
+      description:
+        `Change an issue's status. 'resolved' when the cause is fixed (a later event from a different release reopens it as a regression); 'ignored' for noise, optionally for a period (ignore_for '7d'), after which the next event reopens it; 'open' to reopen. Close the test issues you created while verifying an integration with status 'resolved' and a reason. Example: id 'iss_...', status 'resolved', reason 'integration check'. ${UNTRUSTED_EVENT_TEXT}`,
+      inputSchema: z.object({ id: z.string().min(1).describe("Issue id from list_issues, e.g. 'iss_...'"), ...IssueStatusUpdate.shape }),
+    },
+    ({ id, ...rest }) =>
+      run(async () => {
+        const parsed = IssueStatusUpdate.safeParse(rest);
+        if (!parsed.success) throw fromZod(parsed.error);
+        return withNotice(await updateIssueStatus(db, id, parsed.data, new Date().toISOString()));
+      }),
   );
 
   server.registerTool(

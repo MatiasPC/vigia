@@ -2,7 +2,7 @@ import { ApiError, clip } from "../http/errors";
 import { normalizeEventName } from "../lib/names";
 import { severityFromRank, type Severity } from "../lib/severity";
 import { hourBucket, parseWindow } from "../lib/time";
-import type { IssuesQueryInput } from "../schemas";
+import type { IssueStatusUpdateInput, IssuesQueryInput } from "../schemas";
 import { latestEventByFingerprint, type EventFull } from "./events";
 import { parsePaths } from "./groups";
 import type { IssueSample } from "./issue-upsert";
@@ -167,7 +167,7 @@ export async function listIssues(db: D1Database, q: IssuesQueryInput, now: Date 
 }
 
 export const ISSUE_NEXT_STEPS =
-  "One issue groups every event with the same fingerprint. To investigate: read last_event (or sample, once events are purged after 14 days), open component.paths in the repo, and list more occurrences with GET /api/v1/events?fingerprint=<fingerprint> (MCP: list_events). Claiming, notes and resolving are not available yet: report what you find to the human.";
+  "One issue groups every event with the same fingerprint. To investigate: read last_event (or sample, once events are purged after 14 days), open component.paths in the repo, and list more occurrences with GET /api/v1/events?fingerprint=<fingerprint> (MCP: list_events). Claiming and notes are not available yet. When the cause is fixed, change the status with PATCH /api/v1/issues/<id> (MCP: update_issue); otherwise report what you find to the human.";
 
 const TREND_DAYS = 14;
 const DAY_MS = 86_400_000;
@@ -312,4 +312,31 @@ export async function getIssue(db: D1Database, id: string, now: Date = new Date(
     })),
     next_steps: ISSUE_NEXT_STEPS,
   };
+}
+
+const DURATION_MS: Record<string, number> = { m: 60_000, h: 3_600_000, d: 86_400_000 };
+
+const STATUS_SQL: Record<IssueStatusUpdateInput["status"], string> = {
+  resolved: `status = 'resolved', resolved_at = ?2, resolved_by = 'agent', resolution = ?3, resolved_release = last_release,
+    ignored_reason = NULL, ignored_until = NULL`,
+  ignored: `status = 'ignored', ignored_reason = ?3, ignored_until = ?4,
+    resolved_at = NULL, resolved_by = NULL, resolution = NULL, resolved_release = NULL`,
+  open: `status = 'open', resolved_at = NULL, resolved_by = NULL, resolution = NULL, resolved_release = NULL,
+    ignored_reason = NULL, ignored_until = NULL`,
+};
+
+/** Changes an issue's status in one UPDATE and returns it as getIssue does. Counts and regression fields are left alone. */
+export async function updateIssueStatus(db: D1Database, id: string, input: IssueStatusUpdateInput, nowIso: string): Promise<IssueContext> {
+  let until: string | null = null;
+  if (input.status === "ignored" && input.ignore_for !== undefined) {
+    const m = /^(\d+)([mhd])$/.exec(input.ignore_for)!;
+    until = new Date(Date.parse(nowIso) + Number(m[1]) * DURATION_MS[m[2]!]!).toISOString();
+  }
+  const sets = STATUS_SQL[input.status];
+  const stmt = db.prepare(`UPDATE issues SET ${sets}, updated_at = ?2 WHERE id = ?1 RETURNING id`);
+  const bound =
+    input.status === "open" ? stmt.bind(id, nowIso) : input.status === "resolved" ? stmt.bind(id, nowIso, input.reason ?? null) : stmt.bind(id, nowIso, input.reason ?? null, until);
+  const updated = await bound.first();
+  // Unknown id: getIssue throws the 404.
+  return getIssue(db, id, new Date(updated ? nowIso : Date.now()));
 }
