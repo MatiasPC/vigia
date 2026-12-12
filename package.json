@@ -1,24 +1,41 @@
 {
   "name": "vigia",
   "version": "0.1.0",
-  "description": "",
-  "directories": {
-    "doc": "docs"
-  },
+  "description": "Self-hosted error tracking for AI coding agents: apps report errors, agents read and fix them over MCP. Runs free on Cloudflare Workers + D1.",
+  "keywords": [
+    "mcp",
+    "ai-agents",
+    "error-tracking",
+    "cloudflare-workers",
+    "d1",
+    "self-hosted",
+    "claude-code",
+    "observability"
+  ],
+  "author": "",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
   "scripts": {
     "embed": "node scripts/embed.mjs",
     "dev": "wrangler dev",
     "test": "npm run embed && vitest run",
     "typecheck": "npm run embed && wrangler types && tsc --noEmit",
-    "deploy": "npm run embed && wrangler deploy --config $(node scripts/wrangler-config.mjs)",
+    "deploy": "npm run embed && wrangler d1 migrations apply DB --remote --config $(node scripts/wrangler-config.mjs) && wrangler deploy --config $(node scripts/wrangler-config.mjs)",
     "db:migrate:local": "wrangler d1 migrations apply vigia --local",
     "db:migrate:remote": "wrangler d1 migrations apply vigia --remote --config $(node scripts/wrangler-config.mjs)",
     "gen-token": "node scripts/gen-token.mjs"
   },
-  "keywords": [],
-  "author": "",
-  "license": "MIT",
-  "type": "module",
+  "cloudflare": {
+    "bindings": {
+      "AGENT_TOKEN": {
+        "description": "Admin token your coding agents use (REST and MCP). At least 24 characters, starting with `vga_`. Generate one with `echo vga_$(openssl rand -hex 24)` and keep it somewhere safe."
+      },
+      "DB": {
+        "description": "D1 database for projects, events and issues. Created for you."
+      }
+    }
+  },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.3.1",
     "hono": "^4.13.13",
@@ -31,5 +48,7 @@
     "vitest": "~4.1.12",
     "wrangler": "^4.151.3"
   },
-  "private": true
+  "directories": {
+    "doc": "docs"
+  }
 }
