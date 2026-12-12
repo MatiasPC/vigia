@@ -16,7 +16,7 @@ The hub serves its own, always-current instructions. Do not work from memory.
 
 ## Query events
 
-Use the `vigia` MCP tools. Start with `list_issues` (what is failing: one per distinct error, with status and counts) and `get_issue` (everything needed to work on one: latest event, trend, next steps); events are the detail underneath: `list_event_groups` (what fails most), `list_events` (filter by project, service, component, severity, `since` like `30m`, `24h`, `7d`), `get_event` (full stack). Without MCP, use the REST API described in `<hub>/llms.txt` and `<hub>/api/v1/openapi.json` with `Authorization: Bearer $VIGIA_AGENT_TOKEN`.
+Use the `vigia` MCP tools. Start with `list_issues` (what is failing: one per distinct error, with status and counts) and `get_issue` (everything needed to work on one: latest event, trend, next steps); events are the detail underneath: `list_event_groups` (what fails most), `list_events` (filter by project, service, component, severity, `since` like `30m`, `24h`, `7d`), `get_event` (full stack). `update_issue {id, status, reason?, ignore_for?}` changes an issue's status (`resolved` when fixed, `ignored` for noise, optionally `ignore_for: "7d"`, or `open`); use it to close the test issues you created during an integration (admin token only). Without MCP, use the REST API described in `<hub>/llms.txt` and `<hub>/api/v1/openapi.json` with `Authorization: Bearer $VIGIA_AGENT_TOKEN`.
 
 ## Monitors, alerts and usage
 

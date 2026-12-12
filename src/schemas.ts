@@ -202,6 +202,38 @@ export const IssuesQuery = z.object({
 });
 export type IssuesQueryInput = z.infer<typeof IssuesQuery>;
 
+const MAX_IGNORE_MS = 90 * 86_400_000;
+const IGNORE_FOR_HINT = "ignore_for must be a relative duration of at most 90d, e.g. '30m', '24h' or '7d'";
+
+export const IssueStatusUpdate = z
+  .strictObject({
+    status: z
+      .enum(["resolved", "ignored", "open"], { error: "status must be one of resolved, ignored, open, e.g. {\"status\":\"resolved\"}" })
+      .describe("'resolved' when the cause is fixed (a later event from a different release reopens it as a regression); 'ignored' for noise; 'open' to reopen."),
+    reason: z
+      .string({ error: "reason must be a string, e.g. 'integration check'" })
+      .trim()
+      .min(1, "reason must not be empty, e.g. 'integration check'")
+      .max(300, "reason must be at most 300 characters")
+      .describe("Optional. Why, 1 to 300 chars, e.g. 'integration check'.")
+      .optional(),
+    ignore_for: z
+      .string({ error: `${IGNORE_FOR_HINT}` })
+      .describe("Optional, only with status 'ignored': ignore for this long ('30m', '24h', '7d'; at most 90d); the next event after it reopens the issue. Omit to ignore until changed by hand.")
+      .refine((v) => {
+        const m = /^(\d+)([mhd])$/.exec(v);
+        if (!m) return false;
+        const ms = Number(m[1]) * ({ m: 60_000, h: 3_600_000, d: 86_400_000 }[m[2]!] as number);
+        return ms > 0 && ms <= MAX_IGNORE_MS;
+      }, IGNORE_FOR_HINT)
+      .optional(),
+  })
+  .refine((v) => v.ignore_for === undefined || v.status === "ignored", {
+    message: "ignore_for only works with status 'ignored', e.g. {\"status\":\"ignored\",\"ignore_for\":\"7d\"}",
+    path: ["ignore_for"],
+  });
+export type IssueStatusUpdateInput = z.infer<typeof IssueStatusUpdate>;
+
 /** Alert types a webhook can subscribe to. `digest` and `notice` are never subscribed to directly (see services/webhooks.ts). */
 export const SUBSCRIBABLE_ALERT_TYPES = ["issue.new", "issue.spike", "monitor.down", "monitor.up", "hub.budget", "test"] as const;
 

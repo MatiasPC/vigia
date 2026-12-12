@@ -760,7 +760,7 @@ An integration that sits on an unmerged branch looks exactly like a healthy proj
    ```
    `list_events {project: "<slug>", since: "10m"}` must show it with `environment` `production` and the deployed commit as `release`. A `[vigia] hub responded 401` in the app logs means the production ingest token is missing or wrong; no event and no log line usually means the code is not deployed.
 3. **Browser path.** Open the live site in Chrome and run the check from 6e step 4. It must arrive as `web` / `browser` with the deployed `release`.
-4. Report which of these you confirmed. The test events open issues: tell the human which ones are yours.
+4. Report which of these you confirmed. The test events open issues: resolve your own with `update_issue {id, status: "resolved", reason: "integration check"}` (ids from `list_issues {project: "<slug>", since: "1h"}`) so they do not stay open in the daily report, and tell the human which ones they were.
 
 When a project shows `last_event_at: null` days after its integration was "done", first check whether the integration branch or PR was ever merged and deployed, before concluding that the app has no errors.
 

@@ -26,6 +26,7 @@ To integrate a project, fetch {{BASE_URL}}/integrate.md and follow it. It tells 
 - Limits per project: 60 events a minute (429 rate_limited) and 2000 per UTC day (429 daily_budget_exceeded, refused until 00:00 UTC; the first refusal stores one critical vigia/ingest-budget event). Refused events are not stored or counted. Both 429s send Retry-After in seconds: send nothing before it passes.
 - GET /api/v1/issues (agent): issues, one per distinct error (fingerprint), with status (open, resolved, ignored), severity, window counts, is_new, is_regression and any live claim. Start here to triage. Defaults: status open, since 24h.
 - GET /api/v1/issues/{id} (agent): one issue with releases, regressions, component catalog entry, latest event (or stored sample), 14-day trend, monitors and next_steps. 404 issue_not_found.
+- PATCH /api/v1/issues/{id} (admin; MCP update_issue): change the status. Body {status: "resolved"|"ignored"|"open", reason? (1-300 chars), ignore_for? ("30m", "24h", "7d"; at most 90d; only with ignored)}. resolved: a later event from a different release reopens it as a regression (same release does not). ignored: with ignore_for, the next event after that time reopens it; without it, ignored until you change it. open: reopens and clears the resolution. Returns the issue like GET. The read token (`vgr_`) gets 403; 404 issue_not_found; 422 invalid_field; 400 invalid_json.
 - GET /api/v1/events (agent): list events, newest first. Filters: project, service, component, severity, type, environment, fingerprint, ref, since, until, limit, cursor.
 - GET /api/v1/events/groups (agent): events grouped by fingerprint with counts and trend. Window counts are hour-granular.
 - GET /api/v1/events/{id} (agent): one event with its full stack.
@@ -42,7 +43,7 @@ To integrate a project, fetch {{BASE_URL}}/integrate.md and follow it. It tells 
 
 ## MCP tools
 
-get_integration_guide, list_projects, get_project, create_project, create_ingest_token, upsert_components, list_issues, get_issue, list_events, get_event, list_event_groups, send_test_event, create_browser_key, list_browser_keys, revoke_browser_key, create_webhook, list_webhooks, delete_webhook, test_webhook, list_monitors, upsert_monitor, delete_monitor, get_usage. The read-only token (`vgr_`) lists only the read tools (list_monitors and get_usage included); webhooks, browser keys and monitor writes need the admin token.
+get_integration_guide, list_projects, get_project, create_project, create_ingest_token, upsert_components, list_issues, get_issue, update_issue, list_events, get_event, list_event_groups, send_test_event, create_browser_key, list_browser_keys, revoke_browser_key, create_webhook, list_webhooks, delete_webhook, test_webhook, list_monitors, upsert_monitor, delete_monitor, get_usage. The read-only token (`vgr_`) lists only the read tools (list_monitors and get_usage included); update_issue, webhooks, browser keys and monitor writes need the admin token.
 
 ## Alerts (webhooks)
 
