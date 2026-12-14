@@ -1,65 +1,41 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="480" viewBox="0 0 1200 480" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400" role="img" aria-labelledby="title desc">
   <title id="title">How Vigía works</title>
-  <desc id="desc">Your apps send errors to Vigía, a Cloudflare Worker with D1 that groups them into issues. Your coding agent reads the issues over MCP, fixes the code in your app, and marks the issue resolved.</desc>
+  <desc id="desc">Your apps send errors to Vigía. Your coding agent reads them over MCP and fixes the code.</desc>
   <defs>
-    <marker id="red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#f85149"/></marker>
-    <marker id="violet" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#a371f7"/></marker>
-    <marker id="green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3fb950"/></marker>
+    <marker id="red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#f85149"/></marker>
+    <marker id="violet" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#a371f7"/></marker>
+    <marker id="green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#3fb950"/></marker>
     <style>
       text { font-family: Inter, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
-      .mono { font-family: "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace; }
-      .title { font-size: 22px; font-weight: 700; fill: #f0f6fc; }
-      .sub { font-size: 15px; fill: #9198a1; }
-      .item { font-size: 15px; fill: #d1d7e0; }
-      .label { font-size: 14px; font-weight: 600; }
-      .code { font-size: 13px; fill: #9198a1; }
+      .name { font-size: 26px; font-weight: 700; fill: #f0f6fc; }
+      .sub { font-size: 16px; fill: #9198a1; }
+      .label { font-size: 17px; font-weight: 600; }
     </style>
   </defs>
 
-  <rect width="1200" height="480" rx="18" fill="#0d1117"/>
+  <rect width="1200" height="400" rx="18" fill="#0d1117"/>
 
-  <!-- Apps -->
-  <rect x="40" y="120" width="300" height="210" rx="14" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
-  <text x="68" y="162" class="title">Your apps</text>
-  <text x="68" y="188" class="sub">Anything that can POST JSON</text>
-  <text x="68" y="226" class="item">Next.js · Workers · Edge functions</text>
-  <text x="68" y="254" class="item">Static sites (one script tag)</text>
-  <text x="68" y="282" class="item">Bots, crons, background jobs</text>
-  <text x="68" y="310" class="code mono">reporter.ts · v.js</text>
+  <text x="600" y="66" text-anchor="middle" font-size="24" font-weight="700" fill="#f0f6fc">Your app breaks. Your agent fixes it.</text>
 
-  <!-- Vigía -->
-  <rect x="450" y="90" width="300" height="270" rx="14" fill="#161b22" stroke="#f85149" stroke-opacity="0.55" stroke-width="1.5"/>
-  <text x="478" y="132" class="title">Vigía</text>
-  <text x="478" y="158" class="sub">Cloudflare Worker + D1, free plan</text>
-  <text x="478" y="198" class="item">Groups errors into issues</text>
-  <text x="478" y="226" class="item">Flags regressions</text>
-  <text x="478" y="254" class="item">Uptime monitors</text>
-  <text x="478" y="282" class="item">Signed webhooks</text>
-  <text x="478" y="310" class="item">Redacts emails and long numbers</text>
-  <text x="478" y="338" class="code mono">/mcp · /api/v1 · /integrate.md</text>
+  <rect x="60" y="130" width="280" height="120" rx="16" fill="#161b22" stroke="#30363d" stroke-width="2"/>
+  <text x="200" y="185" text-anchor="middle" class="name">Your apps</text>
+  <text x="200" y="215" text-anchor="middle" class="sub">web · bots · crons</text>
 
-  <!-- Agent -->
-  <rect x="860" y="120" width="300" height="210" rx="14" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
-  <text x="888" y="162" class="title">Your coding agent</text>
-  <text x="888" y="188" class="sub">Any MCP client</text>
-  <text x="888" y="226" class="item">Claude Code · Cursor · Codex</text>
-  <text x="888" y="262" class="code mono">list_issues</text>
-  <text x="888" y="286" class="code mono">get_issue</text>
-  <text x="888" y="310" class="code mono">update_issue → resolved</text>
+  <rect x="460" y="130" width="280" height="120" rx="16" fill="#161b22" stroke="#f85149" stroke-opacity="0.6" stroke-width="2"/>
+  <text x="600" y="185" text-anchor="middle" class="name">Vigía</text>
+  <text x="600" y="215" text-anchor="middle" class="sub">turns errors into issues</text>
 
-  <!-- Apps -> Vigía: errors -->
-  <line x1="346" y1="200" x2="442" y2="200" stroke="#f85149" stroke-width="2.5" marker-end="url(#red)"/>
-  <text x="394" y="186" text-anchor="middle" class="label" fill="#f85149">errors</text>
+  <rect x="860" y="130" width="280" height="120" rx="16" fill="#161b22" stroke="#30363d" stroke-width="2"/>
+  <text x="1000" y="185" text-anchor="middle" class="name">Your agent</text>
+  <text x="1000" y="215" text-anchor="middle" class="sub">Claude Code · Cursor · Codex</text>
 
-  <!-- Vigía <-> Agent: MCP -->
-  <line x1="756" y1="200" x2="852" y2="200" stroke="#a371f7" stroke-width="2.5" marker-start="url(#violet)" marker-end="url(#violet)"/>
-  <text x="804" y="186" text-anchor="middle" class="label" fill="#a371f7">MCP</text>
+  <line x1="346" y1="190" x2="452" y2="190" stroke="#f85149" stroke-width="3" marker-end="url(#red)"/>
+  <text x="399" y="174" text-anchor="middle" class="label" fill="#f85149">errors</text>
 
-  <!-- Agent -> Apps: fix -->
-  <path d="M1010,336 L1010,420 L190,420 L190,338" fill="none" stroke="#3fb950" stroke-width="2.5" marker-end="url(#green)"/>
-  <rect x="512" y="406" width="176" height="28" rx="14" fill="#0d1117"/>
-  <text x="600" y="425" text-anchor="middle" class="label" fill="#3fb950">fixes the code</text>
+  <line x1="746" y1="190" x2="852" y2="190" stroke="#a371f7" stroke-width="3" marker-end="url(#violet)"/>
+  <text x="799" y="174" text-anchor="middle" class="label" fill="#a371f7">MCP</text>
 
-  <!-- Header -->
-  <text x="40" y="58" font-size="17" font-weight="600" fill="#f0f6fc">Your app breaks. Your agent finds out, fixes it, and closes the issue.</text>
+  <path d="M1000,256 L1000,330 L200,330 L200,258" fill="none" stroke="#3fb950" stroke-width="3" marker-end="url(#green)"/>
+  <rect x="510" y="316" width="180" height="28" rx="14" fill="#0d1117"/>
+  <text x="600" y="336" text-anchor="middle" class="label" fill="#3fb950">fixes the code</text>
 </svg>
