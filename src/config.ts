@@ -106,6 +106,15 @@ export const WEBHOOK_TIMEOUT_MS = 5000;
 export const WEBHOOK_RETRY_DELAY_MS = 2000;
 export const WEBHOOK_DELIVERIES_KEPT = 100;
 export const MAX_WEBHOOKS = 20;
+// 'claude-routine' webhooks start one Claude Code session per POST, which takes seconds to answer and spends the
+// owner's subscription: a longer timeout, no retry (the API has no idempotency key) and default daily caps (UTC).
+export const ROUTINE_TIMEOUT_MS = 15000;
+export const ROUTINE_ISSUE_ALERTS_PER_DAY = 10;
+export const ROUTINE_MONITOR_ALERTS_PER_DAY = 5;
+export const ROUTINE_API_VERSION = "2026-10-21";
+
+// Triage (services/triage.ts): a 'noise' verdict ignores the issue for this long.
+export const NOISE_IGNORE_DAYS = 14;
 
 // Alert notifier (services/notify.ts). At most this many signed webhook POSTs per invocation (each may retry once);
 // past it, each webhook gets one digest, and webhooks past this many are logged as skipped.

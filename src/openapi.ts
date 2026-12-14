@@ -13,6 +13,7 @@ import {
   MonitorInput,
   TokenCreate,
   BrowserKeyCreate,
+  TriageCreate,
   WebhookCreate,
 } from "./schemas";
 import { VERSION } from "./version";
@@ -90,7 +91,7 @@ export function buildOpenApi(baseUrl: string): Json {
           type: "http",
           scheme: "bearer",
           description:
-            "Agent token for /api/v1/projects/*, GET /api/v1/events*, and /mcp: AGENT_TOKEN (vga_...; full access) or the optional read-only AGENT_READ_TOKEN (vgr_...; GET routes and the read MCP tools only, 403 read_only_token on writes).",
+            "Agent token for /api/v1/projects/*, GET /api/v1/events*, and /mcp: AGENT_TOKEN (vga_...; full access) or the optional read-only AGENT_READ_TOKEN (vgr_...; GET routes and the read MCP tools only, 403 read_only_token on writes). The optional AGENT_TRIAGE_TOKEN (vgt_...) adds one write: POST /api/v1/issues/{id}/triage.",
         },
         ingestAuth: {
           type: "http",
@@ -289,6 +290,23 @@ export function buildOpenApi(baseUrl: string): Json {
           },
         },
       },
+      "/api/v1/issues/{id}/triage": {
+        post: {
+          summary:
+            "Record the verdict of analyzing an issue: 'real', 'noise' or 'unclear'. 'noise' ignores an open issue for 14 days unless it is critical, an outage or one of the hub's own. Triage token (vgt_...) or admin; the read token gets 403. Returns the same pack as GET, with the verdict in triage.",
+          security: agent,
+          parameters: [{ name: "id", in: "path", required: true, description: "Issue id from list_issues.", schema: { type: "string" } }],
+          requestBody: body(TriageCreate),
+          responses: {
+            "201": ok("The issue context pack with the new verdict first in triage."),
+            "400": errorResponse("invalid_json: the body is not valid JSON."),
+            "401": COMMON_ERRORS["401"],
+            "403": errorResponse("read_only_token: the read token cannot record verdicts."),
+            "404": errorResponse("issue_not_found: no issue with that id."),
+            ...VALIDATION,
+          },
+        },
+      },
       "/api/v1/projects/{slug}/browser-keys": {
         post: {
           summary: "Create a public browser key (vgb_...) for v.js. Admin only. The key is shown once; it is public by design (it only works from the allowed origins and can only report errors).",
@@ -339,7 +357,7 @@ export function buildOpenApi(baseUrl: string): Json {
       },
       "/api/v1/webhooks": {
         post: {
-          summary: "Create a webhook that receives signed alert POSTs (Standard Webhooks). Admin only. The whsec_ secret is returned once.",
+          summary: "Create a webhook that receives signed alert POSTs (Standard Webhooks). Admin only. The whsec_ secret is returned once. With format claude-routine it starts a Claude Code routine instead, and no secret is returned.",
           security: agent,
           requestBody: body(WebhookCreate),
           responses: {
@@ -418,7 +436,7 @@ export function buildOpenApi(baseUrl: string): Json {
         post: {
           summary: "MCP (Model Context Protocol) endpoint, Streamable HTTP, stateless. Not a REST resource: connect an MCP client with the agent token.",
           description:
-            "Tools: get_integration_guide, list_projects, get_project, create_project, create_ingest_token, upsert_components, list_issues, get_issue, update_issue, list_events, get_event, list_event_groups, send_test_event, create_browser_key, list_browser_keys, revoke_browser_key, create_webhook, list_webhooks, delete_webhook, test_webhook, list_monitors, upsert_monitor, delete_monitor, get_usage. A session opened with AGENT_READ_TOKEN lists only list_projects, get_project, list_issues, get_issue, list_events, list_event_groups, get_event, list_monitors, get_usage and get_integration_guide. Register with: claude mcp add --transport http vigia <hub>/mcp --header \"Authorization: Bearer <AGENT_TOKEN>\".",
+            "Tools: get_integration_guide, list_projects, get_project, create_project, create_ingest_token, upsert_components, list_issues, get_issue, update_issue, triage_issue, list_events, get_event, list_event_groups, send_test_event, create_browser_key, list_browser_keys, revoke_browser_key, create_webhook, list_webhooks, delete_webhook, test_webhook, list_monitors, upsert_monitor, delete_monitor, get_usage. A session opened with AGENT_READ_TOKEN lists only list_projects, get_project, list_issues, get_issue, list_events, list_event_groups, get_event, list_monitors, get_usage and get_integration_guide. Register with: claude mcp add --transport http vigia <hub>/mcp --header \"Authorization: Bearer <AGENT_TOKEN>\".",
           security: agent,
           requestBody: { required: true, content: { "application/json": { schema: { type: "object", description: "JSON-RPC 2.0 message." } } } },
           responses: { "200": ok("JSON-RPC response (JSON or SSE)."), ...COMMON_ERRORS },

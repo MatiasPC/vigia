@@ -4,13 +4,15 @@ export interface Bindings {
   AGENT_TOKEN?: string;
   /** Optional read-only agent token (vgr_...): GET routes and the read MCP tools only. */
   AGENT_READ_TOKEN?: string;
+  /** Optional triage agent token (vgt_...): reads everything and writes triage verdicts, nothing else. */
+  AGENT_TRIAGE_TOKEN?: string;
   PUBLIC_URL?: string;
   /** Optional: the hub's daily event budget, all projects together (positive integer; default HUB_DAILY_EVENTS_DEFAULT). */
   HUB_DAILY_EVENTS?: string;
 }
 
-/** What an authenticated agent may do: everything (AGENT_TOKEN) or only read (AGENT_READ_TOKEN). */
-export type AgentScope = "admin" | "read";
+/** What an authenticated agent may do: everything (AGENT_TOKEN), read (AGENT_READ_TOKEN), or read and record verdicts (AGENT_TRIAGE_TOKEN). */
+export type AgentScope = "admin" | "read" | "triage";
 
 export interface ProjectRow {
   id: string;

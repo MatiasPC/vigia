@@ -30,6 +30,7 @@ const ALL_TOOLS = [
   "revoke_browser_key",
   "send_test_event",
   "test_webhook",
+  "triage_issue",
   "update_issue",
   "upsert_components",
   "upsert_monitor",

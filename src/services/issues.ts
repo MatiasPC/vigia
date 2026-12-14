@@ -10,6 +10,19 @@ import { requireProjectRow } from "./projects";
 
 const DEFAULT_LIMIT = 20;
 
+export interface TriageVerdict {
+  verdict: "real" | "noise" | "unclear";
+  summary: string;
+  created_at: string;
+}
+
+/** One analysis in full, as get_issue lists them (newest first). */
+export interface TriageEntry extends TriageVerdict {
+  cause: string | null;
+  next_step: string | null;
+  session_url: string | null;
+}
+
 export interface IssueSummary {
   id: string;
   project: string;
@@ -32,6 +45,8 @@ export interface IssueSummary {
   is_regression: boolean;
   regression_count: number;
   claim: { agent: string; expires_at: string } | null;
+  /** The latest verdict, even when the issue came back after it (then `triage=pending` matches it). */
+  triage: TriageVerdict | null;
 }
 
 export interface IssuesResult {
@@ -64,6 +79,9 @@ interface IssueRow {
   regression_count: number;
   claimed_by: string | null;
   claim_expires_at: string | null;
+  triage_verdict: TriageVerdict["verdict"] | null;
+  triage_summary: string | null;
+  triage_at: string | null;
   total: number;
 }
 
@@ -72,6 +90,12 @@ const ORDER: Record<NonNullable<IssuesQueryInput["sort"]>, string> = {
   count: "count_in_window DESC, i.last_seen DESC, i.id",
   first_seen: "i.first_seen DESC, i.id",
 };
+
+/**
+ * No current verdict: never analyzed, a regression since the last one, or an issue the verdict silenced that was hit
+ * again after the silence ended. `t` is the issue's latest issue_triage row.
+ */
+const TRIAGE_PENDING = "(t.id IS NULL OR i.regressed_at > t.created_at OR (i.status = 'open' AND t.ignored_until <= i.last_seen))";
 
 export async function listIssues(db: D1Database, q: IssuesQueryInput, now: Date = new Date()): Promise<IssuesResult> {
   const window = parseWindow(q.since, undefined, now);
@@ -108,6 +132,7 @@ export async function listIssues(db: D1Database, q: IssuesQueryInput, now: Date 
       filterArgs.push(key === "environment" ? v : normalizeEventName(v));
     }
   }
+  if (q.triage === "pending") filter.push(TRIAGE_PENDING);
   const limit = q.limit ?? DEFAULT_LIMIT;
   const nowIso = now.toISOString();
 
@@ -124,10 +149,12 @@ export async function listIssues(db: D1Database, q: IssuesQueryInput, now: Date 
        SELECT i.id, p.slug AS project, i.fingerprint, i.title, i.status, i.severity_rank, i.service, i.component,
          i.environment, i.source, COALESCE(c.cur, 0) AS count_in_window, COALESCE(c.prev, 0) AS count_prev_window,
          i.event_count, i.first_seen, i.last_seen, i.first_release, i.last_release, i.created_at, i.regressed_at,
-         i.regression_count, i.claimed_by, i.claim_expires_at, COUNT(*) OVER () AS total
+         i.regression_count, i.claimed_by, i.claim_expires_at,
+         t.verdict AS triage_verdict, t.summary AS triage_summary, t.created_at AS triage_at, COUNT(*) OVER () AS total
        FROM issues i
        JOIN projects p ON p.id = i.project_id
        LEFT JOIN cnt c ON c.project_id = i.project_id AND c.fingerprint = i.fingerprint
+       LEFT JOIN issue_triage t ON t.rowid = (SELECT MAX(rowid) FROM issue_triage WHERE issue_id = i.id)
        WHERE ${filter.join(" AND ")}
        ORDER BY ${ORDER[q.sort ?? "last_seen"]}
        LIMIT ?`,
@@ -160,6 +187,7 @@ export async function listIssues(db: D1Database, q: IssuesQueryInput, now: Date 
       r.claimed_by !== null && r.claim_expires_at !== null && r.claim_expires_at > nowIso
         ? { agent: r.claimed_by, expires_at: r.claim_expires_at }
         : null,
+    triage: r.triage_verdict === null ? null : { verdict: r.triage_verdict, summary: r.triage_summary!, created_at: r.triage_at! },
   }));
 
   const total = results[0]?.total ?? 0;
@@ -170,9 +198,10 @@ export const ISSUE_NEXT_STEPS =
   "One issue groups every event with the same fingerprint. To investigate: read last_event (or sample, once events are purged after 14 days), open component.paths in the repo, and list more occurrences with GET /api/v1/events?fingerprint=<fingerprint> (MCP: list_events). Claiming and notes are not available yet. When the cause is fixed, change the status with PATCH /api/v1/issues/<id> (MCP: update_issue); otherwise report what you find to the human.";
 
 const TREND_DAYS = 14;
+const TRIAGE_SHOWN = 10;
 const DAY_MS = 86_400_000;
 
-export interface IssueFull extends Omit<IssueSummary, "count_in_window" | "count_prev_window" | "is_new" | "is_regression"> {
+export interface IssueFull extends Omit<IssueSummary, "count_in_window" | "count_prev_window" | "is_new" | "is_regression" | "triage"> {
   regressed_at: string | null;
   resolved_at: string | null;
   resolved_by: string | null;
@@ -198,11 +227,13 @@ export interface IssueContext {
   last_event: EventFull | null;
   sample: IssueSample | null;
   trend: { day: string; count: number }[];
+  /** Triage verdicts, newest first, at most TRIAGE_SHOWN. */
+  triage: TriageEntry[];
   monitors: IssueMonitor[];
   next_steps: string;
 }
 
-interface IssueFullRow extends Omit<IssueRow, "count_in_window" | "count_prev_window" | "total" | "created_at"> {
+interface IssueFullRow extends Omit<IssueRow, "count_in_window" | "count_prev_window" | "total" | "created_at" | "triage_verdict" | "triage_summary" | "triage_at"> {
   project_id: string;
   resolved_at: string | null;
   resolved_by: string | null;
@@ -242,7 +273,7 @@ export async function getIssue(db: D1Database, id: string, now: Date = new Date(
   const todayMs = Date.parse(`${now.toISOString().slice(0, 10)}T00:00:00.000Z`);
   const days = Array.from({ length: TREND_DAYS }, (_, k) => new Date(todayMs - (TREND_DAYS - 1 - k) * DAY_MS).toISOString().slice(0, 10));
 
-  const [lastEvent, comp, counters, mons] = await Promise.all([
+  const [lastEvent, comp, counters, mons, triage] = await Promise.all([
     latestEventByFingerprint(db, row.fingerprint),
     db
       .prepare("SELECT description, paths, documented FROM components WHERE project_id = ? AND service = ? AND component = ?")
@@ -262,6 +293,10 @@ export async function getIssue(db: D1Database, id: string, now: Date = new Date(
       )
       .bind(row.project_id)
       .all<{ id: string; component: string; status: string; last_seen: string; regressed_at: string | null; first_seen: string; resolved_at: string | null }>(),
+    db
+      .prepare("SELECT verdict, summary, cause, next_step, session_url, created_at FROM issue_triage WHERE issue_id = ? ORDER BY rowid DESC LIMIT ?")
+      .bind(row.id, TRIAGE_SHOWN)
+      .all<TriageEntry>(),
   ]);
 
   const byDay = new Map(counters.results.map((r) => [r.day, r.count]));
@@ -303,6 +338,7 @@ export async function getIssue(db: D1Database, id: string, now: Date = new Date(
     last_event: lastEvent,
     sample: lastEvent === null ? parseSample(row.sample) : null,
     trend: days.map((day) => ({ day, count: byDay.get(day) ?? 0 })),
+    triage: triage.results,
     monitors: mons.results.map((m) => ({
       id: m.id,
       component: m.component,

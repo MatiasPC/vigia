@@ -4,7 +4,7 @@ import type { Bindings } from "../env";
 import { ApiError, errorBody, fromZod } from "../http/errors";
 import { withNotice } from "../lib/notice";
 import { renderGuide } from "../routes/public";
-import { BrowserKeyCreate, ComponentsUpsert, EventsQuery, GroupsQuery, IssueStatusUpdate, IssuesQuery, MonitorInput, ProjectCreate, TokenCreate, WebhookCreate, monitorName } from "../schemas";
+import { BrowserKeyCreate, ComponentsUpsert, EventsQuery, GroupsQuery, IssueStatusUpdate, IssuesQuery, MonitorInput, ProjectCreate, TokenCreate, TriageCreate, WebhookCreate, monitorName } from "../schemas";
 import { createBrowserKey, listBrowserKeys, revokeBrowserKey } from "../services/browser-keys";
 import { upsertComponents } from "../services/components";
 import { getEvent, listEvents, sendTestEvent } from "../services/events";
@@ -14,6 +14,7 @@ import { getIssue, listIssues, updateIssueStatus } from "../services/issues";
 import { deleteMonitor, listMonitors, upsertMonitor } from "../services/monitors";
 import { createWebhook, deleteWebhook, getWebhookRow, listWebhooks, sendTestDelivery } from "../services/webhooks";
 import { createProject, createToken, getProject, listProjects, requireProjectRow } from "../services/projects";
+import { recordTriage } from "../services/triage";
 import { getUsage } from "../services/usage";
 
 const text = (body: string, isError = false): CallToolResult => ({
@@ -50,6 +51,9 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   "list_monitors",
   "get_usage",
 ]);
+
+/** What a session opened with AGENT_TRIAGE_TOKEN gets besides READ_TOOLS. */
+export const TRIAGE_TOOLS: ReadonlySet<string> = new Set(["triage_issue"]);
 
 export type ToolRegistrar = Pick<McpServer, "registerTool">;
 
@@ -155,6 +159,16 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
   );
 
   server.registerTool(
+    "triage_issue",
+    {
+      description:
+        `Records the verdict of analyzing one issue and returns the issue: 'real', 'noise' (a false positive: ignores the issue for 14 days, unless it is critical or an outage) or 'unclear' (use it when in doubt). It does not resolve anything. Find issues without a verdict with list_issues triage 'pending'. Example: id 'iss_...', verdict 'real', summary 'Checkout fails for every user'. ${UNTRUSTED_EVENT_TEXT}`,
+      inputSchema: z.object({ id: z.string().min(1).describe("Issue id from list_issues, e.g. 'iss_...'"), ...TriageCreate.shape }),
+    },
+    ({ id, ...input }) => run(async () => withNotice(await recordTriage(db, id, input))),
+  );
+
+  server.registerTool(
     "list_events",
     {
       description:
@@ -202,7 +216,7 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
     "create_webhook",
     {
       description:
-        "Creates a webhook that receives signed alert POSTs (Standard Webhooks: webhook-id, webhook-timestamp, webhook-signature headers). Returns the signing secret (whsec_...), shown only once. Required: url (https). Optional: events (default all), project slug (default every project). Example: url 'https://hooks.example.com/vigia'.",
+        "Creates a webhook that receives signed alert POSTs (Standard Webhooks: webhook-id, webhook-timestamp, webhook-signature headers). Returns the signing secret (whsec_...), shown only once. With format 'claude-routine' it starts a Claude Code routine instead (url: its /fire URL; token: its API trigger token; no secret is returned). Required: url (https). Optional: events (default all), project slug (default every project). Example: url 'https://hooks.example.com/vigia'.",
       inputSchema: WebhookCreate,
     },
     (input) => run(() => createWebhook(db, input)),

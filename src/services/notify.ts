@@ -43,7 +43,7 @@ interface Message {
 }
 
 type Candidate =
-  | { kind: "new" | "spike"; touch: IssueTouch }
+  | { kind: "new" | "regressed" | "spike"; touch: IssueTouch }
   | { kind: "monitor"; change: MonitorChange }
   | { kind: "hub"; day: string; budget: number };
 
@@ -81,11 +81,12 @@ const HOURLY_COUNTER_SQL = `INSERT INTO alert_counters (project_id, key, count)
 
 const MARK_NEW_SQL = "UPDATE issues SET last_notified = json_set(last_notified, '$.new', ?2) WHERE id = ?1";
 
-function classify(t: IssueTouch, now: Date): "new" | "spike" | null {
+function classify(t: IssueTouch, now: Date): "new" | "regressed" | "spike" | null {
   if (t.service === "uptime") return null; // monitors alert as monitor.*
   if (severityRank(t.severity) < severityRank("error")) return null; // info and warning never alert, new or spiking
   const production = t.environment === "production";
   if (t.isNew) return production || t.service === RESERVED_SERVICE ? "new" : null;
+  if (t.isRegressed) return production || t.service === RESERVED_SERVICE ? "regressed" : null;
   // A young issue was already announced as new, and its 24 h baseline is 0 by construction: never a spike yet.
   if (!production || now.getTime() - Date.parse(t.firstSeen) < 24 * 3_600_000) return null;
   return "spike";
@@ -130,6 +131,46 @@ export async function notify(env: Bindings, alerts: PendingAlert[], opts: Notify
     logError("notify_failed", err);
   }
   return report;
+}
+
+type Routed = { hook: WebhookRow; messages: Message[] };
+
+/**
+ * Drops the messages past a webhook's daily caps (monitor alerts have their own, so a day of errors never hides an
+ * outage). Counts live in alert_counters under the webhook's id; the upsert returns the new total, so concurrent runs
+ * never both take the last place. `overCap` has one entry per webhook that lost messages, for its delivery log. A
+ * webhook without caps costs no D1.
+ */
+async function applyDailyCaps(db: D1Database, routed: Routed[], today: string): Promise<{ perHook: Routed[]; overCap: { hook: WebhookRow; type: AlertType }[] }> {
+  const kindOf = (m: Message) => (m.type === "monitor.down" || m.type === "monitor.up" ? "monitors" : "issues");
+  const claims = routed.flatMap(({ hook, messages }) =>
+    (["issues", "monitors"] as const).flatMap((kind) => {
+      const cap = kind === "issues" ? hook.daily_issue_cap : hook.daily_monitor_cap;
+      const n = messages.filter((m) => kindOf(m) === kind).length;
+      return cap === null || n === 0 ? [] : [{ hook, kind, cap, n }];
+    }),
+  );
+  if (claims.length === 0) return { perHook: routed, overCap: [] };
+  const counts = await db.batch<{ count: number }>(claims.map((c) => db.prepare(COUNTER_SQL).bind(c.hook.id, `${today}|${c.kind}`, c.n)));
+  const room = new Map(claims.map((c, i) => [`${c.hook.id}|${c.kind}`, Math.max(0, c.cap - (counts[i]!.results[0]!.count - c.n))]));
+  const overCap: { hook: WebhookRow; type: AlertType }[] = [];
+  const perHook = routed.map(({ hook, messages }) => {
+    const dropped: Message[] = [];
+    const kept = messages.filter((m) => {
+      const key = `${hook.id}|${kindOf(m)}`;
+      const left = room.get(key);
+      if (left === undefined) return true;
+      if (left > 0) {
+        room.set(key, left - 1);
+        return true;
+      }
+      dropped.push(m);
+      return false;
+    });
+    if (dropped.length > 0) overCap.push({ hook, type: dropped[0]!.type });
+    return { hook, messages: kept };
+  });
+  return { perHook: perHook.filter((h) => h.messages.length > 0), overCap };
 }
 
 async function run(db: D1Database, alerts: PendingAlert[], opts: NotifyOptions, report: NotifyReport): Promise<void> {
@@ -220,6 +261,10 @@ async function run(db: D1Database, alerts: PendingAlert[], opts: NotifyOptions, 
         const summary = `${head} · spike: ${count} events in the last hour`;
         const payload: Payload = { type: "issue.spike", timestamp, project: slug(t.projectId), summary, ...issueBody(t, opts.hubUrl) };
         slots.push({ capped: { message: { type: "issue.spike", projectId: t.projectId, payload } }, browser: false });
+      } else if (c.kind === "regressed") {
+        const summary = `${head}: resolved error is back${t.environment ? ` in ${t.environment}` : ""} (${t.source})`;
+        const payload: Payload = { type: "issue.regressed", timestamp, project: slug(t.projectId), summary, ...issueBody(t, opts.hubUrl) };
+        slots.push({ capped: { message: { type: "issue.regressed", projectId: t.projectId, payload } }, browser: t.source === "browser" });
       } else {
         const summary = `${head}: new error${t.environment ? ` in ${t.environment}` : ""} (${t.source})`;
         const payload: Payload = { type: "issue.new", timestamp, project: slug(t.projectId), summary, ...issueBody(t, opts.hubUrl) };
@@ -297,10 +342,11 @@ async function run(db: D1Database, alerts: PendingAlert[], opts: NotifyOptions, 
     else report.suppressed++;
   });
 
-  // Rules 5 and 6: route, then one digest per webhook when there are too many deliveries.
-  const perHook = hooks
+  // Rules 5 and 6: route, apply each webhook's own daily caps, then one digest per webhook when there are too many.
+  const routed = hooks
     .map((hook) => ({ hook, messages: final.filter((m) => (hook.project_id === null || hook.project_id === m.projectId) && hookWants(hook, m.type)) }))
     .filter((h) => h.messages.length > 0);
+  const { perHook, overCap } = await applyDailyCaps(db, routed, today);
   const pairs = perHook.reduce((n, h) => n + h.messages.length, 0);
   let sends: { hook: WebhookRow; type: AlertType; payload: Payload }[];
   let skipped: WebhookRow[] = [];
@@ -329,6 +375,11 @@ async function run(db: D1Database, alerts: PendingAlert[], opts: NotifyOptions, 
       deliveryLogStmts(db, hook.id, { id: newId("msg"), type: "digest", status: "skipped", http_status: null, attempts: 0, error: "delivery_cap", created_at: timestamp }),
     ),
   ];
+  writes.push(
+    ...overCap.flatMap(({ hook, type }) =>
+      deliveryLogStmts(db, hook.id, { id: newId("msg"), type, status: "skipped", http_status: null, attempts: 0, error: "daily_cap", created_at: timestamp }),
+    ),
+  );
   const budget = opts.budget ?? { remaining: MAX_DELIVERIES_PER_INVOCATION * 2 };
   const f = opts.fetch ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
   const [written, ...delivered] = await Promise.allSettled<unknown>([
@@ -336,7 +387,7 @@ async function run(db: D1Database, alerts: PendingAlert[], opts: NotifyOptions, 
     ...sends.map((s) => deliver(db, s.hook, s.type, s.payload, { fetch: f, now, budget })),
   ]);
   if (written!.status === "rejected") logError("notify_failed", written!.reason);
-  else report.skipped += skipped.length;
+  else report.skipped += skipped.length + overCap.length;
   for (const d of delivered) {
     if (d.status === "rejected") {
       logError("notify_failed", d.reason);

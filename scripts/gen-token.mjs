@@ -5,13 +5,14 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync, renameSync, writ
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-const USAGE = `Usage: npm run gen-token [-- [--admin | --read] [--dir <dir>] [--replace]]
+const USAGE = `Usage: npm run gen-token [-- [--admin | --read | --triage] [--dir <dir>] [--replace]]
 
 Writes a new admin agent token (vga_..., the AGENT_TOKEN secret) and a new read-only agent token
 (vgr_..., the AGENT_READ_TOKEN secret) to files with mode 600, and prints their paths, never the values.
 
   --admin       only the admin token
   --read        only the read-only token
+  --triage      only a triage token (vgt_..., the AGENT_TRIAGE_TOKEN secret): reads, and records issue verdicts
   --dir <dir>   directory to write to (default: ~/.config/vigia)
   --replace     write agent-token / agent-read-token, replacing existing files
                 (default: agent-token.new / agent-read-token.new, never overwriting anything)`;
@@ -19,6 +20,7 @@ Writes a new admin agent token (vga_..., the AGENT_TOKEN secret) and a new read-
 const KINDS = {
   admin: { prefix: "vga_", file: "agent-token", secret: "AGENT_TOKEN", what: "admin agent token" },
   read: { prefix: "vgr_", file: "agent-read-token", secret: "AGENT_READ_TOKEN", what: "read-only agent token" },
+  triage: { prefix: "vgt_", file: "agent-triage-token", secret: "AGENT_TRIAGE_TOKEN", what: "triage agent token" },
 };
 
 function fail(message) {
@@ -31,8 +33,8 @@ function parseArgs(argv) {
   let only;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === "--admin" || arg === "--read") {
-      if (only && only !== arg) fail("Pass --admin or --read, not both.");
+    if (arg === "--admin" || arg === "--read" || arg === "--triage") {
+      if (only && only !== arg) fail("Pass only one of --admin, --read and --triage.");
       only = arg;
     } else if (arg === "--replace") opts.replace = true;
     else if (arg === "--dir") {

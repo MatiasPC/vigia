@@ -137,7 +137,7 @@ export function issueUpsertStmts(db: D1Database, projectId: string, events: Issu
            regressed_at = CASE WHEN status = 'resolved' AND ${REGRESSES} THEN ?17 ELSE regressed_at END,
            regression_count = regression_count + CASE WHEN status = 'resolved' AND ${REGRESSES} THEN 1 ELSE 0 END,
            updated_at = ?17
-         RETURNING id, created_at = ?17 AS is_new, event_count, first_seen, last_seen, last_release, severity_rank, source, title,
+         RETURNING id, created_at = ?17 AS is_new, COALESCE(regressed_at = ?17, 0) AS is_regressed, event_count, first_seen, last_seen, last_release, severity_rank, source, title,
            fingerprint, environment, service, component`,
       )
       .bind(
@@ -169,6 +169,7 @@ export function issueUpsertStmts(db: D1Database, projectId: string, events: Issu
 export interface IssueUpsertRow {
   id: string;
   is_new: number;
+  is_regressed: number;
   event_count: number;
   first_seen: string;
   last_seen: string;
@@ -187,6 +188,7 @@ export function issueTouchFromRow(projectId: string, r: IssueUpsertRow): IssueTo
     issueId: r.id,
     projectId,
     isNew: r.is_new === 1,
+    isRegressed: r.is_regressed === 1,
     fingerprint: r.fingerprint,
     environment: r.environment,
     service: r.service,

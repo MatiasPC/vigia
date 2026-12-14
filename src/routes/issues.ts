@@ -1,12 +1,13 @@
 import type { z } from "zod";
 import { Hono } from "hono";
 import type { AppEnv } from "../env";
-import { requireAgent } from "../http/auth";
+import { requireAgent, requireTriage } from "../http/auth";
 import { parseBody } from "../http/body";
 import { fromZod } from "../http/errors";
 import { withNotice } from "../lib/notice";
-import { IssueStatusUpdate, IssuesQuery } from "../schemas";
+import { IssueStatusUpdate, IssuesQuery, TriageCreate } from "../schemas";
 import { getIssue, listIssues, updateIssueStatus } from "../services/issues";
+import { recordTriage } from "../services/triage";
 
 export const issueRoutes = new Hono<AppEnv>();
 
@@ -23,4 +24,9 @@ issueRoutes.get("/:id", requireAgent, async (c) => c.json(withNotice(await getIs
 issueRoutes.patch("/:id", requireAgent, async (c) => {
   const input = await parseBody(c, IssueStatusUpdate, { example: `{"status":"resolved","reason":"integration check"}` });
   return c.json(withNotice(await updateIssueStatus(c.env.DB, c.req.param("id"), input, new Date().toISOString())));
+});
+
+issueRoutes.post("/:id/triage", requireTriage, async (c) => {
+  const input = await parseBody(c, TriageCreate, { example: `{"verdict":"real","summary":"Checkout fails for every user"}` });
+  return c.json(withNotice(await recordTriage(c.env.DB, c.req.param("id"), input)), 201);
 });

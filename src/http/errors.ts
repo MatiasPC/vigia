@@ -82,7 +82,7 @@ export function handleError(err: Error, c: Context<AppEnv>): Response {
   if (err instanceof ApiError) {
     return c.json(errorBody(err), err.status as ContentfulStatusCode, err.headers);
   }
-  logError("internal_error", err, [c.env?.AGENT_TOKEN, c.env?.AGENT_READ_TOKEN]);
+  logError("internal_error", err, [c.env?.AGENT_TOKEN, c.env?.AGENT_READ_TOKEN, c.env?.AGENT_TRIAGE_TOKEN]);
   return c.json(INTERNAL_ERROR_BODY, 500);
 }
 

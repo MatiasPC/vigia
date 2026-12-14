@@ -8,6 +8,7 @@ import { authRetryAfter, noteAuthFailure } from "./throttle";
 const MIN_AGENT_TOKEN_LENGTH = 24;
 export const INGEST_PREFIX = "vgi_";
 export const READ_PREFIX = "vgr_";
+export const TRIAGE_PREFIX = "vgt_";
 
 /** Methods the read-only agent token may use on REST routes: an allowlist, so any new method needs AGENT_TOKEN. */
 const READ_METHODS = new Set(["GET", "HEAD"]);
@@ -23,25 +24,30 @@ function bearer(header: string | undefined): string {
   return token;
 }
 
-// The prefixes keep the three kinds apart: vgi_ is an ingest token, vgr_ the read token, anything else the admin token.
+// The prefixes keep the kinds apart: vgi_ is an ingest token, vgr_ the read token, vgt_ the triage token, anything else the admin token.
 const adminUsable = (t: string | undefined): t is string =>
-  !!t && t.length >= MIN_AGENT_TOKEN_LENGTH && !t.startsWith(INGEST_PREFIX) && !t.startsWith(READ_PREFIX);
-const readUsable = (t: string | undefined): t is string => !!t && t.length >= MIN_AGENT_TOKEN_LENGTH && t.startsWith(READ_PREFIX);
+  !!t && t.length >= MIN_AGENT_TOKEN_LENGTH && !t.startsWith(INGEST_PREFIX) && !t.startsWith(READ_PREFIX) && !t.startsWith(TRIAGE_PREFIX);
+const prefixUsable = (prefix: string) => (t: string | undefined): t is string => !!t && t.length >= MIN_AGENT_TOKEN_LENGTH && t.startsWith(prefix);
+const readUsable = prefixUsable(READ_PREFIX);
+const triageUsable = prefixUsable(TRIAGE_PREFIX);
 
 /** Misconfigured secrets are the operator's problem: logged here (names and rules only), never told to the caller. */
 function logMisconfiguration(env: Bindings): void {
   if (!adminUsable(env.AGENT_TOKEN)) {
-    console.error("agent_token_not_configured: AGENT_TOKEN must be at least 24 characters and not start with vgi_ or vgr_");
+    console.error("agent_token_not_configured: AGENT_TOKEN must be at least 24 characters and not start with vgi_, vgr_ or vgt_");
   }
   if (env.AGENT_READ_TOKEN !== undefined && !readUsable(env.AGENT_READ_TOKEN)) {
     console.error("agent_read_token_not_configured: AGENT_READ_TOKEN must start with vgr_ and be at least 24 characters");
+  }
+  if (env.AGENT_TRIAGE_TOKEN !== undefined && !triageUsable(env.AGENT_TRIAGE_TOKEN)) {
+    console.error("agent_triage_token_not_configured: AGENT_TRIAGE_TOKEN must start with vgt_ and be at least 24 characters");
   }
 }
 
 function invalidAgentToken(env: Bindings): ApiError {
   logMisconfiguration(env);
   return new ApiError(401, "invalid_token", "The agent token is not valid.", {
-    hint: "Check the token matches the Worker secret AGENT_TOKEN (or AGENT_READ_TOKEN for a vgr_ token).",
+    hint: "Check the token matches the Worker secret AGENT_TOKEN (or AGENT_READ_TOKEN for a vgr_ token, AGENT_TRIAGE_TOKEN for a vgt_ one).",
   });
 }
 
@@ -76,18 +82,18 @@ async function authenticateAgent(c: Context<AppEnv>): Promise<AgentScope> {
       hint: "Use the AGENT_TOKEN (or the read-only AGENT_READ_TOKEN, vgr_...) as the bearer token.",
     });
   }
-  const scope: AgentScope = token.startsWith(READ_PREFIX) ? "read" : "admin";
-  const expected = scope === "read" ? c.env.AGENT_READ_TOKEN : c.env.AGENT_TOKEN;
-  const usable = scope === "read" ? readUsable(expected) : adminUsable(expected);
+  const scope: AgentScope = token.startsWith(READ_PREFIX) ? "read" : token.startsWith(TRIAGE_PREFIX) ? "triage" : "admin";
+  const expected = { admin: c.env.AGENT_TOKEN, read: c.env.AGENT_READ_TOKEN, triage: c.env.AGENT_TRIAGE_TOKEN }[scope];
+  const usable = { admin: adminUsable, read: readUsable, triage: triageUsable }[scope](expected);
   if (!usable || !(await safeEqual(token, expected!))) throw invalidAgentToken(c.env);
   return scope;
 }
 
-/** REST agent routes: AGENT_TOKEN for everything; the read-only AGENT_READ_TOKEN for GET/HEAD only. */
+/** REST agent routes: AGENT_TOKEN for everything; the read and triage tokens for GET/HEAD only (see requireTriage). */
 export const requireAgent: MiddlewareHandler<AppEnv> = async (c, next) => {
   const scope = await throttled(c, () => authenticateAgent(c));
-  if (scope === "read" && !READ_METHODS.has(c.req.method)) {
-    throw new ApiError(403, "read_only_token", "The read-only agent token (vgr_...) cannot change anything; this request needs AGENT_TOKEN.", {
+  if (scope !== "admin" && !READ_METHODS.has(c.req.method)) {
+    throw new ApiError(403, "read_only_token", "This agent token (vgr_... or vgt_...) cannot do this; this request needs AGENT_TOKEN.", {
       hint: "Reads (GET) work with this token; ask the human to run writes with the AGENT_TOKEN.",
     });
   }
@@ -95,7 +101,19 @@ export const requireAgent: MiddlewareHandler<AppEnv> = async (c, next) => {
   await next();
 };
 
-/** /mcp: both agent tokens; a session opened with the read token only gets the read tools (see mcp/server.ts). */
+/** Recording a triage verdict: the one write the triage token may do. */
+export const requireTriage: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const scope = await throttled(c, () => authenticateAgent(c));
+  if (scope === "read") {
+    throw new ApiError(403, "read_only_token", "The read-only agent token (vgr_...) cannot record verdicts.", {
+      hint: "Use the triage token (AGENT_TRIAGE_TOKEN, vgt_...) or AGENT_TOKEN.",
+    });
+  }
+  c.set("agentScope", scope);
+  await next();
+};
+
+/** /mcp: every agent token; a session opened with the read or triage token only gets its tools (see mcp/server.ts). */
 export const requireMcpAgent: MiddlewareHandler<AppEnv> = async (c, next) => {
   c.set("agentScope", await throttled(c, () => authenticateAgent(c)));
   await next();

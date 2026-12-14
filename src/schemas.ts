@@ -189,6 +189,10 @@ export const IssuesQuery = z.object({
   service: optStr("service", "?service=bot", "Only this service (layer), e.g. 'web', 'api', 'bot'."),
   component: optStr("component", "?component=whatsapp-send", "Only this component, e.g. 'whatsapp-send'. Usually combined with service."),
   environment: optStr("environment", "?environment=production", "Only this environment, e.g. 'production' or 'preview'."),
+  triage: z
+    .enum(["pending"], { error: "triage must be 'pending', e.g. ?triage=pending" })
+    .describe("'pending': only issues with no current triage verdict (never analyzed, or back since the last one).")
+    .optional(),
   since: optStr(
     "since",
     "?since=24h or ?since=2026-10-20T00:00:00Z",
@@ -234,8 +238,29 @@ export const IssueStatusUpdate = z
   });
 export type IssueStatusUpdateInput = z.infer<typeof IssueStatusUpdate>;
 
+const triageText = (max: number, what: string) => z.string().trim().min(1).max(max).describe(`${what} 1 to ${max} chars.`);
+
+/** One triage verdict. The text is the analyzing agent's, who read untrusted event text: it is served as data too. */
+export const TriageCreate = z.strictObject({
+  verdict: z
+    .enum(["real", "noise", "unclear"], { error: "verdict must be one of real, noise, unclear" })
+    .describe("'real': something broke. 'noise': a false positive; ignores the issue for 14 days unless it is critical or an outage. 'unclear': not enough evidence; use it when in doubt."),
+  summary: triageText(500, "What happened and who it affects."),
+  cause: triageText(1000, "Optional. Probable cause, or that it is not clear.").optional(),
+  next_step: triageText(500, "Optional. Suggested next step.").optional(),
+  session_url: z
+    .string()
+    .max(300)
+    .regex(/^https:\/\/claude\.ai\/[\w/.-]+$/, "session_url must be a https://claude.ai/ link")
+    .describe("Optional. Link to the Claude session that did the analysis.")
+    .optional(),
+});
+export type TriageCreateInput = z.infer<typeof TriageCreate>;
+
 /** Alert types a webhook can subscribe to. `digest` and `notice` are never subscribed to directly (see services/webhooks.ts). */
-export const SUBSCRIBABLE_ALERT_TYPES = ["issue.new", "issue.spike", "monitor.down", "monitor.up", "hub.budget", "test"] as const;
+export const SUBSCRIBABLE_ALERT_TYPES = ["issue.new", "issue.regressed", "issue.spike", "monitor.down", "monitor.up", "hub.budget", "test"] as const;
+
+export const WEBHOOK_FORMATS = ["standard", "claude-routine"] as const;
 
 export const WebhookCreate = z.object({
   url: z.string().min(1, "url is required, e.g. 'https://hooks.example.com/vigia'").max(2000).describe("HTTPS URL that receives the signed POSTs."),
@@ -245,7 +270,17 @@ export const WebhookCreate = z.object({
     .describe(`Optional. Alert types to receive; default all of: ${SUBSCRIBABLE_ALERT_TYPES.join(", ")}.`)
     .optional(),
   project: z.string().min(1).describe("Optional. Project slug to limit the webhook to; default every project.").optional(),
+  format: z
+    .enum(WEBHOOK_FORMATS)
+    .describe("Optional. 'standard' (default): signed Standard Webhooks POSTs. 'claude-routine': starts a Claude Code routine through its API trigger; url is the routine's .../fire URL and token is required.")
+    .optional(),
+  token: z.string().min(1).max(500).describe("Only with format 'claude-routine', required: the routine's API trigger token. Never returned.").optional(),
+  daily_caps: z
+    .strictObject({ issues: z.int().min(1).max(50).optional(), monitors: z.int().min(1).max(50).optional() })
+    .describe("Only with format 'claude-routine'. At most this many issue and monitor alerts per UTC day; default 10 and 5. The rest are logged as skipped.")
+    .optional(),
 });
+export type WebhookCreateInput = z.infer<typeof WebhookCreate>;
 
 export const BrowserKeyCreate = z.object({
   label: z.string().min(1).max(80).describe("Optional. A name for the key, e.g. 'web'. Default 'browser'.").optional(),

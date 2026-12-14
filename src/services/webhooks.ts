@@ -1,12 +1,22 @@
-import { MAX_WEBHOOKS, WEBHOOK_DELIVERIES_KEPT, WEBHOOK_RETRY_DELAY_MS, WEBHOOK_TIMEOUT_MS } from "../config";
+import {
+  MAX_WEBHOOKS,
+  ROUTINE_API_VERSION,
+  ROUTINE_ISSUE_ALERTS_PER_DAY,
+  ROUTINE_MONITOR_ALERTS_PER_DAY,
+  ROUTINE_TIMEOUT_MS,
+  WEBHOOK_DELIVERIES_KEPT,
+  WEBHOOK_RETRY_DELAY_MS,
+  WEBHOOK_TIMEOUT_MS,
+} from "../config";
 import { ApiError, clip } from "../http/errors";
 import { generateWebhookSecret, signStandardWebhook } from "../lib/standard-webhooks";
 import { newId } from "../lib/tokens";
-import { SUBSCRIBABLE_ALERT_TYPES } from "../schemas";
+import { SUBSCRIBABLE_ALERT_TYPES, type WEBHOOK_FORMATS, type WebhookCreateInput } from "../schemas";
 import { requireProjectRow } from "./projects";
 
-export type AlertType = "issue.new" | "issue.spike" | "monitor.down" | "monitor.up" | "hub.budget" | "test" | "digest" | "notice";
+export type AlertType = "issue.new" | "issue.regressed" | "issue.spike" | "monitor.down" | "monitor.up" | "hub.budget" | "test" | "digest" | "notice";
 export type SubscribableType = (typeof SUBSCRIBABLE_ALERT_TYPES)[number];
+export type WebhookFormat = (typeof WEBHOOK_FORMATS)[number];
 export type DeliveryStatus = "delivered" | "failed" | "skipped";
 
 /** Outgoing fetches still allowed in this run; each fetch subtracts 1. Shared and mutated by the caller's notifier. */
@@ -23,6 +33,12 @@ export interface WebhookRow {
   project_id: string | null;
   created_at: string;
   disabled_at: string | null;
+  format: WebhookFormat;
+  /** claude-routine only: the routine's bearer token. Like `secret`, never returned. */
+  auth_token: string | null;
+  /** Alerts per UTC day, null for no cap (services/notify.ts). */
+  daily_issue_cap: number | null;
+  daily_monitor_cap: number | null;
 }
 
 export interface DeliveryResult {
@@ -64,11 +80,11 @@ export function hookEvents(hook: Pick<WebhookRow, "events">): SubscribableType[]
   }
 }
 
-/** Whether `hook` receives `type`: subscribed directly; `digest` and `notice` go to anyone subscribed to at least one type they contain (`notice` counts as issue.new). */
-export function hookWants(hook: Pick<WebhookRow, "events">, type: AlertType): boolean {
+/** Whether `hook` receives `type`: a routine never gets a `notice` (nothing to analyze: it would only spend a session); otherwise subscribed directly; `digest` and `notice` go to anyone subscribed to at least one type they contain (`notice` counts as issue.new). */
+export function hookWants(hook: Pick<WebhookRow, "events" | "format">, type: AlertType): boolean {
   const events = hookEvents(hook);
   if (type === "digest") return events.length > 0;
-  if (type === "notice") return events.includes("issue.new");
+  if (type === "notice") return hook.format !== "claude-routine" && events.includes("issue.new");
   return events.includes(type);
 }
 
@@ -77,7 +93,10 @@ export function hookWants(hook: Pick<WebhookRow, "events">, type: AlertType): bo
 export interface WebhookView {
   id: string;
   url: string;
+  format: WebhookFormat;
   events: SubscribableType[];
+  /** claude-routine only. */
+  daily_caps?: { issues: number | null; monitors: number | null };
   project: string | null;
   created_at: string;
   last_delivery: { type: string; status: DeliveryStatus; http_status: number | null; at: string } | null;
@@ -96,13 +115,33 @@ function parseHttpsUrl(raw: string): string {
   return u.toString();
 }
 
+const ROUTINE_EVENTS: SubscribableType[] = ["issue.new", "issue.regressed", "monitor.down"];
+const ROUTINE_PATH = /^\/v1\/claude_code\/routines\/trig_[A-Za-z0-9]+\/fire$/;
+
+/** The stored token must only ever go to a routine's fire endpoint, so the URL is matched whole. */
+function parseRoutineUrl(raw: string): string {
+  const url = parseHttpsUrl(raw);
+  const u = new URL(url);
+  if (u.origin !== "https://api.anthropic.com" || !ROUTINE_PATH.test(u.pathname) || u.username || u.password || u.search || u.hash) {
+    throw new ApiError(422, "invalid_url", "A claude-routine webhook needs the routine's API trigger URL.", {
+      field: "url",
+      hint: "Copy it from the routine's API trigger: https://api.anthropic.com/v1/claude_code/routines/trig_.../fire",
+    });
+  }
+  return url;
+}
+
+const capsView = (issues: number | null, monitors: number | null) => ({ daily_caps: { issues, monitors } });
+
 type ListRow = WebhookRow & { project_slug: string | null };
 
 function view(row: ListRow, last: DeliveryRow | undefined): WebhookView {
   return {
     id: row.id,
     url: row.url,
+    format: row.format,
     events: hookEvents(row),
+    ...(row.format === "claude-routine" ? capsView(row.daily_issue_cap, row.daily_monitor_cap) : {}),
     project: row.project_slug,
     created_at: row.created_at,
     last_delivery: last ? { type: last.type, status: last.status, http_status: last.http_status, at: last.created_at } : null,
@@ -111,24 +150,37 @@ function view(row: ListRow, last: DeliveryRow | undefined): WebhookView {
 
 export async function createWebhook(
   db: D1Database,
-  input: { url: string; events?: SubscribableType[]; project?: string },
+  input: WebhookCreateInput,
   now: Date = new Date(),
-): Promise<{ webhook: WebhookView; secret: string }> {
-  const url = parseHttpsUrl(input.url);
+): Promise<{ webhook: WebhookView; secret?: string }> {
+  const format = input.format ?? "standard";
+  const routine = format === "claude-routine";
+  if (routine && input.token === undefined) {
+    throw new ApiError(422, "invalid_field", "A claude-routine webhook needs the routine's token.", { field: "token", hint: "Generate it in the routine's API trigger; it starts with sk-ant-oat01-." });
+  }
+  if (!routine && (input.token !== undefined || input.daily_caps !== undefined)) {
+    throw new ApiError(422, "invalid_field", "token and daily_caps only work with format 'claude-routine'.", { field: input.token !== undefined ? "token" : "daily_caps" });
+  }
+  const url = routine ? parseRoutineUrl(input.url) : parseHttpsUrl(input.url);
   const projectId = input.project ? (await requireProjectRow(db, input.project)).id : null;
   const active = await db.prepare("SELECT COUNT(*) AS n FROM webhooks WHERE disabled_at IS NULL").first<{ n: number }>();
   if ((active?.n ?? 0) >= MAX_WEBHOOKS) {
     throw new ApiError(409, "webhook_limit", `At most ${MAX_WEBHOOKS} active webhooks.`, { hint: "DELETE /api/v1/webhooks/:id removes one." });
   }
   const id = newId("whk");
-  const secret = generateWebhookSecret();
-  const events = [...new Set(input.events ?? SUBSCRIBABLE_ALERT_TYPES)];
+  const secret = routine ? "" : generateWebhookSecret(); // a routine authenticates with its own token: nothing to sign
+  const events = [...new Set(input.events ?? (routine ? ROUTINE_EVENTS : SUBSCRIBABLE_ALERT_TYPES))];
+  const issueCap = routine ? (input.daily_caps?.issues ?? ROUTINE_ISSUE_ALERTS_PER_DAY) : null;
+  const monitorCap = routine ? (input.daily_caps?.monitors ?? ROUTINE_MONITOR_ALERTS_PER_DAY) : null;
   const createdAt = now.toISOString();
   await db
-    .prepare("INSERT INTO webhooks (id, url, secret, events, project_id, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-    .bind(id, url, secret, JSON.stringify(events), projectId, createdAt)
+    .prepare("INSERT INTO webhooks (id, url, secret, events, project_id, created_at, format, auth_token, daily_issue_cap, daily_monitor_cap) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .bind(id, url, secret, JSON.stringify(events), projectId, createdAt, format, routine ? input.token! : null, issueCap, monitorCap)
     .run();
-  return { webhook: { id, url, events, project: input.project ?? null, created_at: createdAt, last_delivery: null }, secret };
+  return {
+    webhook: { id, url, format, events, ...(routine ? capsView(issueCap, monitorCap) : {}), project: input.project ?? null, created_at: createdAt, last_delivery: null },
+    ...(routine ? {} : { secret }),
+  };
 }
 
 /** Active webhooks, oldest first. For the notifier. */
@@ -201,21 +253,36 @@ async function attempt(url: string, init: RequestInit, f: typeof fetch, timeoutM
 }
 
 /**
- * POSTs one signed alert to `hook` and logs it (one webhook_deliveries row; rows past WEBHOOK_DELIVERIES_KEPT are
- * deleted in the same batch). A network error, timeout or 5xx is retried once after the retry delay when the budget
- * allows; 3xx and 4xx are not. With no budget left before the first fetch the delivery is `skipped`.
+ * The fire call's `text`: what happened and where to look, from hub-controlled values only. Titles, releases,
+ * environments and component names are the apps' (or an anonymous browser's) text, so the agent reads them from the
+ * issue instead, where they come marked as untrusted.
  */
-export async function deliver(
-  db: D1Database,
-  hook: WebhookRow,
-  type: AlertType,
-  payload: object,
-  opts: DeliverOptions,
-): Promise<DeliveryResult> {
-  const msgId = newId("msg");
-  const timestamp = Math.floor(opts.now.getTime() / 1000);
+function routineText(payload: object): string {
+  const p = payload as Record<string, any>;
+  const items: Record<string, any>[] = Array.isArray(p.items) ? p.items : [p];
+  return JSON.stringify({
+    hub: p.hub,
+    alerts: items.map((a) => ({
+      type: a.type,
+      project: a.project,
+      ...(a.issue ? { severity: a.issue.severity, issue_id: a.issue.id } : {}),
+      ...(a.monitor ? { monitor: a.monitor.name, url: a.monitor.url, reason: a.monitor.reason, issue_id: a.monitor.issue_id } : {}),
+      ...(a.budget ? { budget: a.budget } : {}),
+    })),
+  });
+}
+
+async function requestInit(hook: WebhookRow, msgId: string, timestamp: number, payload: object): Promise<RequestInit> {
+  if (hook.format === "claude-routine") {
+    return {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/json", authorization: `Bearer ${hook.auth_token}`, "anthropic-version": ROUTINE_API_VERSION },
+      body: JSON.stringify({ text: routineText(payload) }),
+    };
+  }
   const body = JSON.stringify(payload);
-  const init: RequestInit = {
+  return {
     method: "POST",
     redirect: "manual",
     headers: {
@@ -226,11 +293,30 @@ export async function deliver(
     },
     body,
   };
-  const timeoutMs = opts.timeoutMs ?? WEBHOOK_TIMEOUT_MS;
+}
+
+/**
+ * POSTs one signed alert to `hook` and logs it (one webhook_deliveries row; rows past WEBHOOK_DELIVERIES_KEPT are
+ * deleted in the same batch). A network error, timeout or 5xx is retried once after the retry delay when the budget
+ * allows; 3xx and 4xx are not, and nothing is for a claude-routine hook (a retry could start a second session). With no budget left before the first fetch the delivery is `skipped`.
+ */
+export async function deliver(
+  db: D1Database,
+  hook: WebhookRow,
+  type: AlertType,
+  payload: object,
+  opts: DeliverOptions,
+): Promise<DeliveryResult> {
+  const msgId = newId("msg");
+  const timestamp = Math.floor(opts.now.getTime() / 1000);
+  const init = await requestInit(hook, msgId, timestamp, payload);
+  const routine = hook.format === "claude-routine";
+  const timeoutMs = opts.timeoutMs ?? (routine ? ROUTINE_TIMEOUT_MS : WEBHOOK_TIMEOUT_MS);
+  const maxAttempts = routine ? 1 : 2;
 
   let attempts = 0;
   let last: Attempt = { status: "skipped", http: null, error: "fetch_budget", retry: false };
-  while (attempts < 2) {
+  while (attempts < maxAttempts) {
     if (opts.budget.remaining <= 0) break;
     if (attempts > 0) await sleep(opts.retryDelayMs ?? WEBHOOK_RETRY_DELAY_MS);
     opts.budget.remaining -= 1;

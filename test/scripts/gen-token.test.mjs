@@ -92,6 +92,16 @@ describe("npm run gen-token", () => {
     expect(readdirSync(dir)).toEqual(["agent-token.new"]);
   });
 
+  it("--triage writes only the triage token, which the default run leaves out", () => {
+    const { status, out } = run("--triage");
+    expect(status).toBe(0);
+    expect(readdirSync(dir)).toEqual(["agent-triage-token.new"]);
+    const token = read(join(dir, "agent-triage-token.new"));
+    expect(token).toMatch(/^vgt_[A-Za-z0-9_-]{43}$/);
+    expect(out).not.toContain(token);
+    expect(run("--triage", "--read").status).not.toBe(0);
+  });
+
   it("unknown arguments print the usage and write nothing", () => {
     const { status, out } = run("--print");
     expect(status).not.toBe(0);

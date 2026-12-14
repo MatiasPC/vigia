@@ -3,7 +3,7 @@ import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/server/valida
 import type { AgentScope, Bindings } from "../env";
 import { INTERNAL_ERROR_BODY, logError } from "../http/errors";
 import { VERSION } from "../version";
-import { READ_TOOLS, UNTRUSTED_EVENT_TEXT, registerTools, type ToolRegistrar } from "./tools";
+import { READ_TOOLS, TRIAGE_TOOLS, UNTRUSTED_EVENT_TEXT, registerTools, type ToolRegistrar } from "./tools";
 
 // Loaded into the system prompt of every session that registers the hub: what Vigía is and the one safety rule,
 // nothing else. Procedures live in the integration guide and the tool descriptions.
@@ -17,8 +17,8 @@ type AnyCallback = (...args: never[]) => unknown;
 
 /**
  * The MCP boundary for every tool: an unexpected (non-ApiError) failure reaches the agent as the generic
- * internal_error body and the Worker logs without secrets; a read-scoped session keeps only READ_TOOLS
- * (an allowlist, so a tool added later is admin-only unless it is listed there).
+ * internal_error body and the Worker logs without secrets; a read-scoped session keeps only READ_TOOLS,
+ * a triage one those plus TRIAGE_TOOLS (allowlists, so a tool added later is admin-only unless it is listed there).
  */
 function scopedRegistrar(server: McpServer, env: Bindings, scope: AgentScope): ToolRegistrar {
   const register = server.registerTool.bind(server) as unknown as (name: string, config: unknown, cb: AnyCallback) => RegisteredTool;
@@ -27,12 +27,12 @@ function scopedRegistrar(server: McpServer, env: Bindings, scope: AgentScope): T
       try {
         return await cb(...args);
       } catch (err) {
-        logError(`mcp_tool_error ${name}`, err, [env.AGENT_TOKEN, env.AGENT_READ_TOKEN]);
+        logError(`mcp_tool_error ${name}`, err, [env.AGENT_TOKEN, env.AGENT_READ_TOKEN, env.AGENT_TRIAGE_TOKEN]);
         return INTERNAL_RESULT;
       }
     };
     const tool = register(name, config, guarded);
-    if (scope !== "admin" && !READ_TOOLS.has(name)) tool.remove();
+    if (scope !== "admin" && !READ_TOOLS.has(name) && !(scope === "triage" && TRIAGE_TOOLS.has(name))) tool.remove();
     return tool;
   };
   return { registerTool: registerTool as unknown as McpServer["registerTool"] };
