@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400" role="img" aria-labelledby="title desc">
+  <title id="title">How Vigía works</title>
+  <desc id="desc">Your apps send errors to Vigía. Your coding agent reads them over MCP and fixes the code.</desc>
+  <defs>
+    <marker id="red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#f85149"/></marker>
+    <marker id="violet" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#a371f7"/></marker>
+    <marker id="green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#3fb950"/></marker>
+    <style>
+      text { font-family: Inter, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .name { font-size: 26px; font-weight: 700; fill: #f0f6fc; }
+      .sub { font-size: 16px; fill: #9198a1; }
+      .label { font-size: 17px; font-weight: 600; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="400" rx="18" fill="#0d1117"/>
+
+  <text x="600" y="66" text-anchor="middle" font-size="24" font-weight="700" fill="#f0f6fc">Your app breaks. Your agent fixes it.</text>
+
+  <rect x="60" y="130" width="280" height="120" rx="16" fill="#161b22" stroke="#30363d" stroke-width="2"/>
+  <text x="200" y="185" text-anchor="middle" class="name">Your apps</text>
+  <text x="200" y="215" text-anchor="middle" class="sub">web · bots · crons</text>
+
+  <rect x="460" y="130" width="280" height="120" rx="16" fill="#161b22" stroke="#f85149" stroke-opacity="0.6" stroke-width="2"/>
+  <text x="600" y="185" text-anchor="middle" class="name">Vigía</text>
+  <text x="600" y="215" text-anchor="middle" class="sub">turns errors into issues</text>
+
+  <rect x="860" y="130" width="280" height="120" rx="16" fill="#161b22" stroke="#30363d" stroke-width="2"/>
+  <text x="1000" y="185" text-anchor="middle" class="name">Your agent</text>
+  <text x="1000" y="215" text-anchor="middle" class="sub">Claude Code · Cursor · Codex</text>
+
+  <line x1="346" y1="190" x2="452" y2="190" stroke="#f85149" stroke-width="3" marker-end="url(#red)"/>
+  <text x="399" y="174" text-anchor="middle" class="label" fill="#f85149">errors</text>
+
+  <line x1="746" y1="190" x2="852" y2="190" stroke="#a371f7" stroke-width="3" marker-end="url(#violet)"/>
+  <text x="799" y="174" text-anchor="middle" class="label" fill="#a371f7">MCP</text>
+
+  <path d="M1000,256 L1000,330 L200,330 L200,258" fill="none" stroke="#3fb950" stroke-width="3" marker-end="url(#green)"/>
+  <rect x="510" y="316" width="180" height="28" rx="14" fill="#0d1117"/>
+  <text x="600" y="336" text-anchor="middle" class="label" fill="#3fb950">fixes the code</text>
+</svg>
