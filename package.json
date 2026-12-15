@@ -20,7 +20,7 @@
     "embed": "node scripts/embed.mjs",
     "dev": "wrangler dev",
     "test": "npm run embed && vitest run",
-    "typecheck": "npm run embed && wrangler types && tsc --noEmit",
+    "typecheck": "npm run embed && wrangler types --env-file .dev.vars.example && tsc --noEmit",
     "deploy": "npm run embed && wrangler d1 migrations apply DB --remote --config $(node scripts/wrangler-config.mjs) && wrangler deploy --config $(node scripts/wrangler-config.mjs)",
     "db:migrate:local": "wrangler d1 migrations apply vigia --local",
     "db:migrate:remote": "wrangler d1 migrations apply vigia --remote --config $(node scripts/wrangler-config.mjs)",
@@ -46,9 +46,13 @@
     "@modelcontextprotocol/client": "^2.3.1",
     "typescript": "^6.0.3",
     "vitest": "~4.1.12",
-    "wrangler": "^4.151.3"
+    "wrangler": "^4.151.3",
+    "@types/node": "^24.0.0"
   },
   "directories": {
     "doc": "docs"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }

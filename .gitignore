@@ -4,3 +4,9 @@ node_modules
 src/generated
 wrangler.local.jsonc
 .personal-values
+
+# Internal planning and research
+/docs/superpowers/
+/docs/research/
+/docs/backlog.md
+/docs/handoff-linux.md
