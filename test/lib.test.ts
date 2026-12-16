@@ -137,6 +137,20 @@ describe("fingerprint", () => {
     expect(normalizeMessage("  connection   refused  ")).toBe("connection refused");
   });
 
+  it("collapses opaque ids, also after redaction masked part of them", () => {
+    // Real D1 errors: redaction leaves "[num]" in the middle of the reference.
+    const refs = ["e_fPYqxG_9b[num]fab8f6ea9d13736c56", "e_fPYqxG_fbdada2ed5e94d3a8d[num]f5b70c", "e_fPYqxG_b1a2c3e4ecbaf5bc6d7"];
+    for (const ref of refs) {
+      expect(normalizeMessage(`D1_ERROR: internal error; reference = ${ref}`)).toBe("D<n>_ERROR: internal error; reference = <id>");
+    }
+  });
+
+  it("keeps identifiers that tell errors apart", () => {
+    expect(normalizeMessage("SQLITE_CONSTRAINT_FOREIGNKEY in table_2_appointments")).toBe("SQLITE_CONSTRAINT_FOREIGNKEY in table_<n>_appointments");
+    expect(normalizeMessage("whatsapp send failed: HTTP 401 code 190")).toBe("whatsapp send failed: HTTP <n> code <n>");
+    expect(normalizeMessage("getUserByEmailV2WithFallback is not a function")).toBe("getUserByEmailV<n>WithFallback is not a function");
+  });
+
   it("is stable across volatile values and sensitive to identity", async () => {
     const base = { projectId: "prj_1", environment: "production", service: "bot", component: "send", type: "error" };
     expect(await fingerprint({ ...base, message: "timeout after 1200 ms" })).toBe(
