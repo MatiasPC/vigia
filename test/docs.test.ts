@@ -169,3 +169,15 @@ describe("agent-facing docs", () => {
     expect(JSON.stringify(tools.find((t) => t.name === "list_events")!.inputSchema)).toContain("24h");
   });
 });
+
+describe("public onboarding", () => {
+  it("separates production evidence from optional email delivery", async () => {
+    for (const path of ["/integrate.md", "/llms.txt"]) {
+      const response = await api(path);
+      expect(response.status).toBe(200);
+      const text = await response.text();
+      for (const step of ["local only", "production verified", "email unconfigured", "email pending", "email confirmed", "issue.escalated"])
+        expect(text).toContain(step);
+    }
+  });
+});

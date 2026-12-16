@@ -769,3 +769,17 @@ When a project shows `last_event_at: null` days after its integration was "done"
 - API map: `{{BASE_URL}}/llms.txt`; OpenAPI: `{{BASE_URL}}/api/v1/openapi.json`; MCP: `{{BASE_URL}}/mcp`.
 - Reading errors later: `list_event_groups {project, since: "24h"}` to triage what fails most (counts are hour-granular), `list_events` with `service`, `component`, `severity`, `ref` or `fingerprint` filters, then `get_event {id}` for the full stack. Page with `next_cursor`.
 - Tokens: ingest tokens start with `vgi_` and only work for `POST /api/v1/events`; the agent token must **not** start with `vgi_` and is for everything else. Using the wrong one returns `403 wrong_token_type`.
+
+## Final verification report
+
+Report two independent results. Use **local only** until an event from the
+deployed app appears in list_events with production environment, expected
+release and matching ref. Then report **production verified** and the issue ID.
+A successful health check alone does not establish ingestion.
+
+Use **email unconfigured** when no mail receiver is set up, **email pending**
+when configuration or receipt is unverified, and **email confirmed** only
+after the recipient verifies the matching ID in their inbox. Include the
+delivery timestamp when available. A test_webhook success proves receiver
+acceptance only. Check subscriptions for issue.new, issue.regressed,
+issue.escalated and monitor.down. Never send a test message without approval.

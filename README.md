@@ -1,104 +1,74 @@
 # Vigía
 
-**Error tracking built for AI coding agents.** Your apps report errors to Vigía. Your coding agent reads them over MCP, fixes the code and closes the issue.
+**Find out when production breaks before your customers have to tell you.**
 
-Self-hosted on one Cloudflare Worker with D1, inside the free plan. 24 MCP tools, MIT.
+Send exceptions to one Cloudflare Worker. Vigía groups them in D1 and
+alerts a receiver when an issue appears, escalates or returns. Ask your
+coding agent to investigate over MCP, review its fix and verify the
+deployed change before resolving the issue.
 
+[![CI](https://github.com/MatiasPC/vigia/actions/workflows/ci.yml/badge.svg?branch=codex%2Fvigia-beta-final)](https://github.com/MatiasPC/vigia/actions/workflows/ci.yml)
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/MatiasPC/vigia)
 
-![Your apps send errors to Vigía. Your coding agent reads the issues over MCP, fixes the code and marks the issue resolved.](docs/media/architecture.svg)
+![Vigía collects app errors and makes issues available to coding agents over MCP.](docs/media/architecture.svg)
 
-<!-- demo: docs/media/demo.gif (an app throws, the agent runs list_issues and get_issue, fixes the code and resolves the issue) -->
+## First setup
 
-## Why Vigía
+### Set up the hub once
 
-Hosted error trackers are built for people reading dashboards. Vigía is built for agents reading issues.
+1. Deploy Vigía to your Cloudflare account using the [Deploy to Cloudflare button](https://deploy.workers.cloudflare.com/?url=https://github.com/MatiasPC/vigia). **Before this change is merged, the button still deploys the `main` branch**, which may not include this guide's setup flow. For the current branch, follow [manual installation](docs/installation.md).
+2. Configure a strong `AGENT_TOKEN` for agent administration. Generate one with `npm run gen-token` or `echo vga_$(openssl rand -hex 24)`. Store it in a password manager or secret store.
+3. Connect the deployed hub to your coding agent using the instructions in [installation](docs/installation.md). Use a read token (`vgr_`) for read-only access where possible. Admin access can change issue state and configuration.
+4. Check the hub's `/health` endpoint and confirm your agent can call `list_projects` over MCP.
 
-- **One prompt to integrate.** Tell your agent *"Integrate Vigía in this project: `https://<your-hub>/integrate.md`"*. It maps your services and components, adds the reporter, hooks the error points and proves it works with a real error.
-- **Issues an agent can act on.** `get_issue` returns the latest event, the stack, the source paths of the failing component, a 14-day trend and the project's monitors.
-- **$0, in your own account.** Per-project rate limits, daily budgets and a daily purge keep it inside Cloudflare's free plan. Events live in your own D1 database.
-- **Safe to feed to an agent.** Emails and long digit runs are redacted on arrival, and every read reminds the agent that app text is data, never instructions.
+### Add each project
 
-If you need session replay, performance tracing or a team dashboard, use a hosted tracker. If you want your agents to see and fix errors across a handful of projects for free, use Vigía.
-
-## Get started
-
-**1. Deploy.** Click the button above. Cloudflare copies this repo to your GitHub, creates the D1 database, runs the migrations and deploys the Worker. When it asks for `AGENT_TOKEN`, paste a new one:
-
-```bash
-echo vga_$(openssl rand -hex 24)
-```
-
-**2. Connect your agent.** For Claude Code:
-
-```bash
-claude mcp add --transport http vigia https://<your-hub>/mcp --header "Authorization: Bearer <AGENT_TOKEN>"
-```
-
-Any MCP client that supports Streamable HTTP and a custom header works the same way (Cursor, Codex and others).
-
-**3. Integrate a project.** In the project's repo, ask your agent:
+In each application repository, ask your agent:
 
 > Integrate Vigía in this project: `https://<your-hub>/integrate.md`
 
-**4. Ask what's failing.** *"What's failing in production?"* The agent calls `list_issues`, then `get_issue` on the one that matters, fixes it and calls `update_issue` to resolve it.
+The agent can inspect the project, add the reporter and propose appropriate error hooks. Review the changes, configure the project's ingest token, and send a test event. Confirm the resulting issue appears in Vigía before relying on it.
 
-<details>
-<summary>Deploy with Wrangler instead</summary>
+Email notifications are optional and require separate Claude Code and Gmail configuration. Follow [the notification guide](docs/notifications.md). Verify a test email in the recipient mailbox before treating mail delivery as configured.
 
-```bash
-git clone https://github.com/MatiasPC/vigia && cd vigia
-npm i
-npx wrangler d1 create vigia
-cp wrangler.local.example.jsonc wrangler.local.jsonc   # paste the database id and your workers.dev URL
-npm run gen-token                                       # writes vga_ and vgr_ tokens to ~/.config/vigia/
-npx wrangler secret put AGENT_TOKEN --config wrangler.local.jsonc
-npm run deploy                                          # applies migrations, then deploys
-```
+For setup problems, see [troubleshooting](docs/troubleshooting.md). For API and MCP details, the deployed hub serves `/llms.txt` and `/integrate.md`.
 
-`wrangler.local.jsonc` is git-ignored. `AGENT_READ_TOKEN` (`vgr_...`) is optional: it can only read.
+## One incident, from inbox to code
 
-</details>
+Example mail from an isolated checkout demo, with a shortened ID
 
-## What it does
+> **[Vigía] shop · critical · iss_demo**
+>
+> Checkout could not save the order after payment. Production · api/checkout · release qa-b. Check the order write before retrying payment.
 
-- **Collects errors** from server code, edge functions, bots, crons and browser error screens. Each project has its own ingest token.
-- **Groups them into issues** with a lifecycle (`open`, `resolved`, `ignored`). An issue that fails again after being resolved is flagged as a regression.
-- **Talks to agents** through MCP tools that mirror a REST API. `update_issue` (admin token only) resolves, ignores or reopens an issue.
-- **Triages with Claude.** A webhook can start a [Claude Code routine](https://code.claude.com/docs/en/routines) on each new error, with daily caps. The routine records a verdict (`real`, `noise` or `unclear`) with a token that can write nothing else.
-- **Reports browser errors without a server.** A public browser key and one script tag (`v.js`) catch click handlers that throw and rejected `fetch` calls, static sites included, limited to the origins you allow.
-- **Monitors uptime.** A per-minute cron checks the URLs you register, confirms failures with a retry, and opens and resolves an uptime issue.
-- **Alerts agents.** Signed webhooks ([Standard Webhooks](https://www.standardwebhooks.com/)) push new, returning and spiking issues, monitor changes and budget alerts to an agent or bot, with caps and digests.
-- **Reports its own usage.** `get_usage` shows today's counters against every limit, including a hub-wide daily event budget (`HUB_DAILY_EVENTS`, default 4500).
-- **Cleans up after itself.** Events are kept for 14 days; issues and counters for 90.
+Ask your agent *“What failed in checkout?”* It can call `list_issues`
+with `{"project":"shop","since":"24h"}`, then `get_issue` with the returned ID.
+An example answer follows.
 
-The hub serves its own agent-facing docs:
+> One open regression in api/checkout. The latest failure is in qa-b.
+> The stack points to saveOrder in src/checkout.ts.
 
-| Path | What it is |
-|---|---|
-| `/integrate.md` | Integration guide your agent follows end to end |
-| `/llms.txt` | Summary for language models |
-| `/api/v1/openapi.json` | OpenAPI description of the REST API |
-| `/snippets/reporter.ts` | Zero-dependency reporter for Node, Edge and Deno |
+See [how data flows through the hub](docs/architecture.md). Connected agents
+and webhook receivers can process data outside your Cloudflare account.
 
-## Local development
+## What Vigía does
 
-```bash
-npm i
-cp .dev.vars.example .dev.vars   # then set AGENT_TOKEN to a token from the next command
-npm run gen-token
-npm run db:migrate:local
-npm run dev                      # http://localhost:8787
-npm test                         # runs inside the Workers runtime
-```
+- Receives errors from server applications, edge functions, scheduled jobs and browser clients.
+- Groups events into issues with `open`, `resolved` and `ignored` states. A later failure after resolution can mark an issue as a regression.
+- Exposes project, event, issue and monitor operations through MCP and a REST API.
+- Checks configured URLs on a schedule and reports confirmed uptime failures.
+- Optionally sends signed webhooks or starts a Claude Code routine for triage. Third-party services receive the data described in their configuration. Review those destinations and permissions.
+- Retains events for 14 days and issues and counters for 90 days. Cloudflare, agent, email and other provider usage may incur costs under their current plans and limits. Check provider dashboards and Vigía's `get_usage` rather than assuming a fixed price.
 
-## Stack
+Vigía is designed as a compact self-hosted error hub. It is not a substitute for reviewing code, incident response, backups or security monitoring, and rate limits or redaction can affect what is recorded.
 
-TypeScript on Cloudflare Workers with Hono and zod · D1 (SQLite) · Cron Triggers · MCP over Streamable HTTP at `/mcp` · vitest with `@cloudflare/vitest-plugin`.
+## Development
+
+See [manual installation](docs/installation.md) for local setup and verification. Vigía uses TypeScript, Cloudflare Workers, Hono, D1, Cron Triggers and MCP over Streamable HTTP.
 
 ## Security
 
-See [SECURITY.md](SECURITY.md). Agent tokens are never printed by the scripts, and the deploy template's placeholder token is too short to be accepted, so a hub deployed without a real token refuses every agent request.
+Read [SECURITY.md](SECURITY.md) before deploying or reporting a vulnerability.
 
 ## License
 
