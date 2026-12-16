@@ -12,7 +12,7 @@ Use a Cloudflare account and Node 24.2+ (tested with 24.22.3).
 Check the account before creating resources. Pick a unique name if vigia is taken.
 
 ```sh
-git clone --branch codex/vigia-beta-final https://github.com/MatiasPC/vigia.git
+git clone https://github.com/MatiasPC/vigia.git
 cd vigia
 npm ci
 npx wrangler login

@@ -9,7 +9,7 @@ Use this guide alongside [installation](installation.md) and [notifications](not
 - Apply the documented migrations before deploying. Inspect the command output for migration or deployment errors.
 - Keep `wrangler.local.jsonc` and `.dev.vars` local and ignored by git. If a token was committed or exposed, rotate it.
 - Set `PUBLIC_URL` to the deployed HTTPS Worker URL. If cron-generated links point to `vigia.invalid`, correct `PUBLIC_URL` and redeploy.
-- The Deploy button targets `main`. Before the current changes are merged, it may deploy an older version; use the branch's manual installation steps instead.
+- The Deploy button targets `main`. Check that your fork is up to date before redeploying.
 
 ## Agent cannot connect
 
