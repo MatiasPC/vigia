@@ -1,3 +1,4 @@
+import { signStandardWebhook } from "../src/lib/standard-webhooks";
 // The error flow's hub side: regressions alert, the claude-routine webhook format with its daily caps, triage
 // verdicts, and the triage token that can write nothing else.
 import { env, exports } from "cloudflare:workers";
@@ -50,17 +51,40 @@ const createRoutine = (extra: object = {}) => agent("/api/v1/webhooks", "POST", 
 beforeEach(resetDb);
 afterEach(() => vi.restoreAllMocks());
 
+describe("issue.escalated", () => {
+  it("signs a digest and respects routine quotas and existing filters", async () => {
+    const shop = await projectRow();
+    const { secret } = await json(await agent("/api/v1/webhooks", "POST", { url: "https://r.example.com/x" }));
+    await createRoutine({ daily_caps: { issues: 1, monitors: 1 } });
+    const events = Array.from({ length: 6 }, (_, i) => err("checkout " + word(i)));
+    await ingest(shop, events);
+    const alerts = await ingest(shop, events.map(e => ({ ...e, severity: "critical" })), at(1));
+    const { f, calls } = receiver();
+    const report = await notify(env, alerts, { fetch: f, now: at(1), hubUrl: HUB });
+    expect(report.sent).toBe(2);
+    expect(report.skipped).toBe(1);
+    const signed = calls.find(c => c.url !== FIRE)!;
+    expect(signed.body.items.map((item: any) => item.type)).toEqual(Array(6).fill("issue.escalated"));
+    const h = signed.headers;
+    expect(h["webhook-signature"]).toBe(await signStandardWebhook(secret, h["webhook-id"]!, Number(h["webhook-timestamp"]), JSON.stringify(signed.body)));
+    const routine = calls.find(c => c.url === FIRE)!;
+    expect(JSON.parse(routine.body.text).alerts).toEqual([
+      { type: "issue.escalated", severity: "critical", issue_id: issueId(alerts), project: "shop" },
+    ]);
+  });
+});
+
 describe("issue.regressed", () => {
   it("a resolved production issue that comes back alerts once, with its own type", async () => {
     const shop = await projectRow();
     expect((await agent("/api/v1/webhooks", "POST", { url: "https://r.example.com/x" })).status).toBe(201);
     const id = issueId(await ingest(shop, [err("boom", { release: "v1" })]));
     await resolve(id);
-    const back = await ingest(shop, [err("boom", { release: "v2" })], at(5));
+    const back = await ingest(shop, [err("boom", { release: "v2", severity: "critical" })], at(5));
     const { f, calls } = receiver();
     await notify(env, back, { fetch: f, now: at(5), hubUrl: HUB });
     expect(calls.map((c) => c.body.type)).toEqual(["issue.regressed"]);
-    expect(calls[0]!.body.summary).toBe("[error] shop · api/checkout: resolved error is back in production (server)");
+    expect(calls[0]!.body.summary).toBe("[critical] shop · api/checkout: resolved error is back in production (server)");
     expect(calls[0]!.body.issue.id).toBe(id);
     const again = await ingest(shop, [err("boom", { release: "v2" })], at(6));
     expect((await notify(env, again, { fetch: f, now: at(6), hubUrl: HUB })).sent).toBe(0);
@@ -81,14 +105,14 @@ describe("issue.regressed", () => {
 });
 
 describe("claude-routine webhooks", () => {
-  it("stores the routine token, never returns it, and defaults to new, regressed and down", async () => {
+  it("stores the routine token, never returns it, and defaults to new, regressed, escalated and down", async () => {
     const r = await createRoutine();
     expect(r.status).toBe(201);
     const created = await json(r);
     expect(created.secret).toBeUndefined();
     expect(created.webhook).toMatchObject({
       format: "claude-routine",
-      events: ["issue.new", "issue.regressed", "monitor.down"],
+      events: ["issue.new", "issue.regressed", "issue.escalated", "monitor.down"],
       daily_caps: { issues: ROUTINE_ISSUE_ALERTS_PER_DAY, monitors: ROUTINE_MONITOR_ALERTS_PER_DAY },
     });
     const list = await json(await agent("/api/v1/webhooks"));

@@ -27,6 +27,20 @@ describe("GET /api/v1/issues", () => {
     tok = await mkProject();
   });
 
+  it("requires fresh triage after escalation, but not after another repeat", async () => {
+    await seed(tok, [base]);
+    const id = (await list()).issues[0].id;
+    const verdict = async () => expect((await agent(`/api/v1/issues/${id}/triage`, "POST", { verdict: "real", summary: "confirmed" })).status).toBe(201);
+    const pending = async () => (await list("?triage=pending")).issues;
+    await verdict();
+    expect(await pending()).toHaveLength(0);
+    await seed(tok, [{ ...base, severity: "critical" }]);
+    expect(await pending()).toMatchObject([{ id, severity: "critical" }]);
+    await verdict();
+    await seed(tok, [{ ...base, severity: "critical" }]);
+    expect(await pending()).toHaveLength(0);
+  });
+
   it("lists open issues by default, newest first, with window counts", async () => {
     await seed(tok, [
       { ...base, message: "a", occurred_at: ago(30) },

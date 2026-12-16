@@ -6,6 +6,7 @@ export interface IssueTouch {
   isNew: boolean;
   /** This batch reopened a resolved issue. */
   isRegressed: boolean;
+  isEscalated: boolean;
   fingerprint: string;
   environment: string | null;
   service: string;

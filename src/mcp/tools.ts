@@ -216,7 +216,7 @@ export function registerTools(server: ToolRegistrar, env: Bindings, baseUrl: str
     "create_webhook",
     {
       description:
-        "Creates a webhook that receives signed alert POSTs (Standard Webhooks: webhook-id, webhook-timestamp, webhook-signature headers). Returns the signing secret (whsec_...), shown only once. With format 'claude-routine' it starts a Claude Code routine instead (url: its /fire URL; token: its API trigger token; no secret is returned). Required: url (https). Optional: events (default all), project slug (default every project). Example: url 'https://hooks.example.com/vigia'.",
+        "Creates a webhook that receives signed alert POSTs (Standard Webhooks: webhook-id, webhook-timestamp, webhook-signature headers). Returns the signing secret (whsec_...), shown only once. With format 'claude-routine' it starts a Claude Code routine instead (url: its /fire URL; token: its API trigger token; no secret is returned). Required: url (https). Optional: events (defaults include issue.escalated for both formats), project slug (default every project). Example: url 'https://hooks.example.com/vigia'.",
       inputSchema: WebhookCreate,
     },
     (input) => run(() => createWebhook(db, input)),

@@ -86,6 +86,8 @@ export function buildSample(e: IssueEvent): string {
   return json;
 }
 
+const ESCALATES = "status = 'open' AND excluded.severity_rank >= 3 AND excluded.severity_rank > severity_rank";
+
 /**
  * A resolved issue regresses when some event of the batch happened after the resolution and does not come from the
  * release that was current when it was resolved (a null release never counts as "the same release").
@@ -118,9 +120,14 @@ export function issueUpsertStmts(db: D1Database, projectId: string, events: Issu
     return db
       .prepare(
         `INSERT INTO issues (id, project_id, fingerprint, environment, service, component, type, title, severity_rank, source,
-           first_seen, last_seen, first_release, last_release, event_count, sample, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, substr(?8, 1, ${MAX_ISSUE_TITLE_CHARS}), ?9, ?10, ?11, ?12, ?13, ?14, ?15, CASE WHEN ${SAMPLE_BUDGET_LEFT} THEN ?16 ELSE NULL END, ?17, ?17)
+           first_seen, last_seen, first_release, last_release, event_count, sample, created_at, updated_at, last_transition)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, substr(?8, 1, ${MAX_ISSUE_TITLE_CHARS}), ?9, ?10, ?11, ?12, ?13, ?14, ?15, CASE WHEN ${SAMPLE_BUDGET_LEFT} THEN ?16 ELSE NULL END, ?17, ?17, 'new')
          ON CONFLICT (project_id, fingerprint) DO UPDATE SET
+           last_transition = CASE
+             WHEN status = 'resolved' AND ${REGRESSES} THEN 'regressed'
+             WHEN ${ESCALATES} THEN 'escalated'
+             ELSE NULL END,
+           escalated_at = CASE WHEN ${ESCALATES} THEN ?17 ELSE escalated_at END,
            severity_rank = MAX(severity_rank, excluded.severity_rank),
            title = substr(excluded.title, 1, ${MAX_ISSUE_TITLE_CHARS}),
            first_release = CASE WHEN excluded.first_seen < first_seen THEN COALESCE(excluded.first_release, first_release)
@@ -137,7 +144,7 @@ export function issueUpsertStmts(db: D1Database, projectId: string, events: Issu
            regressed_at = CASE WHEN status = 'resolved' AND ${REGRESSES} THEN ?17 ELSE regressed_at END,
            regression_count = regression_count + CASE WHEN status = 'resolved' AND ${REGRESSES} THEN 1 ELSE 0 END,
            updated_at = ?17
-         RETURNING id, created_at = ?17 AS is_new, COALESCE(regressed_at = ?17, 0) AS is_regressed, event_count, first_seen, last_seen, last_release, severity_rank, source, title,
+         RETURNING id, last_transition, event_count, first_seen, last_seen, last_release, severity_rank, source, title,
            fingerprint, environment, service, component`,
       )
       .bind(
@@ -168,8 +175,7 @@ export function issueUpsertStmts(db: D1Database, projectId: string, events: Issu
 /** What an issue upsert returns (the RETURNING columns). */
 export interface IssueUpsertRow {
   id: string;
-  is_new: number;
-  is_regressed: number;
+  last_transition: "new" | "regressed" | "escalated" | null;
   event_count: number;
   first_seen: string;
   last_seen: string;
@@ -187,8 +193,9 @@ export function issueTouchFromRow(projectId: string, r: IssueUpsertRow): IssueTo
   return {
     issueId: r.id,
     projectId,
-    isNew: r.is_new === 1,
-    isRegressed: r.is_regressed === 1,
+    isNew: r.last_transition === "new",
+    isRegressed: r.last_transition === "regressed",
+    isEscalated: r.last_transition === "escalated",
     fingerprint: r.fingerprint,
     environment: r.environment,
     service: r.service,

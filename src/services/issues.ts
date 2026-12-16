@@ -92,10 +92,10 @@ const ORDER: Record<NonNullable<IssuesQueryInput["sort"]>, string> = {
 };
 
 /**
- * No current verdict: never analyzed, a regression since the last one, or an issue the verdict silenced that was hit
+ * No current verdict: never analyzed, a regression or escalation since the last one, or an issue the verdict silenced that was hit
  * again after the silence ended. `t` is the issue's latest issue_triage row.
  */
-const TRIAGE_PENDING = "(t.id IS NULL OR i.regressed_at > t.created_at OR (i.status = 'open' AND t.ignored_until <= i.last_seen))";
+const TRIAGE_PENDING = "(t.id IS NULL OR i.regressed_at > t.created_at OR i.escalated_at > t.created_at OR (i.status = 'open' AND t.ignored_until <= i.last_seen))";
 
 export async function listIssues(db: D1Database, q: IssuesQueryInput, now: Date = new Date()): Promise<IssuesResult> {
   const window = parseWindow(q.since, undefined, now);

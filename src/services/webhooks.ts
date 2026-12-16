@@ -14,7 +14,7 @@ import { newId } from "../lib/tokens";
 import { SUBSCRIBABLE_ALERT_TYPES, type WEBHOOK_FORMATS, type WebhookCreateInput } from "../schemas";
 import { requireProjectRow } from "./projects";
 
-export type AlertType = "issue.new" | "issue.regressed" | "issue.spike" | "monitor.down" | "monitor.up" | "hub.budget" | "test" | "digest" | "notice";
+export type AlertType = "issue.new" | "issue.regressed" | "issue.escalated" | "issue.spike" | "monitor.down" | "monitor.up" | "hub.budget" | "test" | "digest" | "notice";
 export type SubscribableType = (typeof SUBSCRIBABLE_ALERT_TYPES)[number];
 export type WebhookFormat = (typeof WEBHOOK_FORMATS)[number];
 export type DeliveryStatus = "delivered" | "failed" | "skipped";
@@ -115,7 +115,7 @@ function parseHttpsUrl(raw: string): string {
   return u.toString();
 }
 
-const ROUTINE_EVENTS: SubscribableType[] = ["issue.new", "issue.regressed", "monitor.down"];
+const ROUTINE_EVENTS: SubscribableType[] = ["issue.new", "issue.regressed", "issue.escalated", "monitor.down"];
 const ROUTINE_PATH = /^\/v1\/claude_code\/routines\/trig_[A-Za-z0-9]+\/fire$/;
 
 /** The stored token must only ever go to a routine's fire endpoint, so the URL is matched whole. */

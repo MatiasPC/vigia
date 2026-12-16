@@ -43,11 +43,11 @@ interface Message {
 }
 
 type Candidate =
-  | { kind: "new" | "regressed" | "spike"; touch: IssueTouch }
+  | { kind: "new" | "regressed" | "escalated" | "spike"; touch: IssueTouch }
   | { kind: "monitor"; change: MonitorChange }
   | { kind: "hub"; day: string; budget: number };
 
-/** Counted against the hourly issue cap: issue.new, issue.spike and the browser notice. */
+/** All issue alerts and the browser notice count against the hourly issue cap. */
 interface Capped {
   message: Message;
   /** An issue.new to mark in last_notified once it survives the caps. */
@@ -81,12 +81,13 @@ const HOURLY_COUNTER_SQL = `INSERT INTO alert_counters (project_id, key, count)
 
 const MARK_NEW_SQL = "UPDATE issues SET last_notified = json_set(last_notified, '$.new', ?2) WHERE id = ?1";
 
-function classify(t: IssueTouch, now: Date): "new" | "regressed" | "spike" | null {
+function classify(t: IssueTouch, now: Date): "new" | "regressed" | "escalated" | "spike" | null {
   if (t.service === "uptime") return null; // monitors alert as monitor.*
   if (severityRank(t.severity) < severityRank("error")) return null; // info and warning never alert, new or spiking
   const production = t.environment === "production";
   if (t.isNew) return production || t.service === RESERVED_SERVICE ? "new" : null;
   if (t.isRegressed) return production || t.service === RESERVED_SERVICE ? "regressed" : null;
+  if (t.isEscalated) return production || t.service === RESERVED_SERVICE ? "escalated" : null;
   // A young issue was already announced as new, and its 24 h baseline is 0 by construction: never a spike yet.
   if (!production || now.getTime() - Date.parse(t.firstSeen) < 24 * 3_600_000) return null;
   return "spike";
@@ -265,6 +266,10 @@ async function run(db: D1Database, alerts: PendingAlert[], opts: NotifyOptions, 
         const summary = `${head}: resolved error is back${t.environment ? ` in ${t.environment}` : ""} (${t.source})`;
         const payload: Payload = { type: "issue.regressed", timestamp, project: slug(t.projectId), summary, ...issueBody(t, opts.hubUrl) };
         slots.push({ capped: { message: { type: "issue.regressed", projectId: t.projectId, payload } }, browser: t.source === "browser" });
+      } else if (c.kind === "escalated") {
+        const summary = `${head}: severity increased to ${t.severity}${t.environment ? ` in ${t.environment}` : ""} (${t.source})`;
+        const payload: Payload = { type: "issue.escalated", timestamp, project: slug(t.projectId), summary, ...issueBody(t, opts.hubUrl) };
+        slots.push({ capped: { message: { type: "issue.escalated", projectId: t.projectId, payload } }, browser: t.source === "browser" });
       } else {
         const summary = `${head}: new error${t.environment ? ` in ${t.environment}` : ""} (${t.source})`;
         const payload: Payload = { type: "issue.new", timestamp, project: slug(t.projectId), summary, ...issueBody(t, opts.hubUrl) };

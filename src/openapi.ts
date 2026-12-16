@@ -357,7 +357,7 @@ export function buildOpenApi(baseUrl: string): Json {
       },
       "/api/v1/webhooks": {
         post: {
-          summary: "Create a webhook that receives signed alert POSTs (Standard Webhooks). Admin only. The whsec_ secret is returned once. With format claude-routine it starts a Claude Code routine instead, and no secret is returned.",
+          summary: "Create a webhook that receives signed alert POSTs (Standard Webhooks). New subscriptions include issue.escalated by default. Admin only. The whsec_ secret is returned once. With format claude-routine it starts a Claude Code routine instead, and no secret is returned.",
           security: agent,
           requestBody: body(WebhookCreate),
           responses: {

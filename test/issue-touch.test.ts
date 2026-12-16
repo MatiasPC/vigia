@@ -42,9 +42,38 @@ describe("issue touches, new-issue caps, title and sample bounds", () => {
 
   it("reports a new issue once, then as existing", async () => {
     const [first] = await ingest([ev("kaput")]);
-    expect(first).toMatchObject({ isNew: true, eventCount: 1, projectId: project.id, source: "server", service: "bot", component: "send", severity: "error", title: "kaput" });
+    expect(first).toMatchObject({ isNew: true, isEscalated: false, eventCount: 1, projectId: project.id, source: "server", service: "bot", component: "send", severity: "error", title: "kaput" });
     const [second] = await ingest([ev("kaput")]);
     expect(second).toMatchObject({ isNew: false, eventCount: 2, issueId: first!.issueId, fingerprint: first!.fingerprint });
+  });
+
+  it("escalates only once when concurrent ingests raise an issue to critical", async () => {
+    await ingest([ev("rising", { severity: "warning" })]);
+    const results = await Promise.all([
+      ingest([ev("rising", { severity: "critical" })]),
+      ingest([ev("rising", { severity: "critical" })]),
+    ]);
+    expect(results.flat().filter((t) => t.isEscalated)).toHaveLength(1);
+    expect((await env.DB.prepare("SELECT severity_rank FROM issues WHERE title='rising'").first<{ severity_rank: number }>())!.severity_rank).toBe(4);
+  });
+
+  it("uses the maximum severity within a batch and does not escalate ignored issues", async () => {
+    const [created] = await ingest([ev("batched", { severity: "warning" }), ev("batched", { severity: "critical" })]);
+    expect(created).toMatchObject({ isNew: true, isEscalated: false, severity: "critical", eventCount: 2 });
+    await ingest([ev("muted", { severity: "warning" })]);
+    await env.DB.prepare("UPDATE issues SET status='ignored' WHERE title='muted'").run();
+    const [ignored] = await ingest([ev("muted", { severity: "critical" })]);
+    expect(ignored).toMatchObject({ isEscalated: false });
+  });
+
+  it("does not treat a repeated or lower severity as another escalation", async () => {
+    await ingest([ev("levels", { severity: "warning" })]);
+    const [up] = await ingest([ev("levels", { severity: "error" })]);
+    const [same] = await ingest([ev("levels", { severity: "error" })]);
+    const [lower] = await ingest([ev("levels", { severity: "warning" })]);
+    expect(up.isEscalated).toBe(true);
+    expect(same.isEscalated).toBe(false);
+    expect(lower.isEscalated).toBe(false);
   });
 
   it("a batch with two fingerprints reports two touches in order", async () => {

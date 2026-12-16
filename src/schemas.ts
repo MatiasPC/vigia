@@ -258,7 +258,7 @@ export const TriageCreate = z.strictObject({
 export type TriageCreateInput = z.infer<typeof TriageCreate>;
 
 /** Alert types a webhook can subscribe to. `digest` and `notice` are never subscribed to directly (see services/webhooks.ts). */
-export const SUBSCRIBABLE_ALERT_TYPES = ["issue.new", "issue.regressed", "issue.spike", "monitor.down", "monitor.up", "hub.budget", "test"] as const;
+export const SUBSCRIBABLE_ALERT_TYPES = ["issue.new", "issue.regressed", "issue.escalated", "issue.spike", "monitor.down", "monitor.up", "hub.budget", "test"] as const;
 
 export const WEBHOOK_FORMATS = ["standard", "claude-routine"] as const;
 

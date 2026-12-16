@@ -171,6 +171,40 @@ describe("notify", () => {
     expect(types().every((t) => t === "issue.new" || t === "issue.spike")).toBe(true);
   });
 
+  it.each([
+    { levels: ["warning", "error", "error"], expected: ["issue.escalated"] },
+    { levels: ["warning", "critical", "critical"], expected: ["issue.escalated"] },
+    { levels: ["error", "critical", "error"], expected: ["issue.new", "issue.escalated"] },
+  ])("routes $levels once per transition even at the same timestamp", async ({ levels, expected }) => {
+    await createHook({ events: ["issue.escalated"] });
+    await createHook({ events: ["issue.new"] });
+    const { f, calls } = receiver();
+    for (const severity of levels) {
+      const batch = await ingest(shop, [err("Escalating failure", { severity })]);
+      await notify(env, batch, { fetch: f, now: NOW, hubUrl: HUB });
+    }
+    expect(calls.map((c) => c.body.type)).toEqual(expected);
+    expect(calls.at(-1)!.body.issue.severity).toBe(levels[1]);
+  });
+
+  it("new and regressed flags precede escalation; filtered environment, warning and uptime alerts stay suppressed", async () => {
+    await createHook();
+    const [created] = await ingest(shop, [err("Precedence failure")]);
+    const base = issueTouch(created!);
+    const withFlags = (extra: Partial<IssueTouch>): PendingAlert => ({ kind: "issue", touch: { ...base, isNew: false, isRegressed: false, isEscalated: false, ...extra } });
+    const alerts = [
+      withFlags({ isNew: true, isEscalated: true }),
+      withFlags({ isRegressed: true, isEscalated: true }),
+      withFlags({ isEscalated: true, environment: "test" }),
+      withFlags({ isEscalated: true, severity: "warning" }),
+      withFlags({ isEscalated: true, service: "uptime" }),
+    ];
+    const { f, calls } = receiver();
+    const report = await notify(env, alerts, { fetch: f, now: NOW, hubUrl: HUB });
+    expect(calls.map((c) => c.body.type)).toEqual(["issue.new", "issue.regressed"]);
+    expect(report.suppressed).toBe(3);
+  });
+
   /** A touch of an issue first seen two days ago: young issues never spike. */
   const aged = (t: IssueTouch): IssueTouch => ({ ...t, firstSeen: new Date(NOW.getTime() - 48 * 3_600_000).toISOString() });
 
