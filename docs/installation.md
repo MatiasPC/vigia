@@ -6,6 +6,14 @@ Vigía helps you learn about production errors before your customers report them
 
 The **Deploy to Cloudflare** button in the repository README is the shortest path. Follow Cloudflare's prompts to create the Worker and D1 database, then set the required secrets and public URL described below. Confirm the resulting Worker serves `/health` before connecting an agent. The button provisions your hub once; each application project is registered separately afterward.
 
+The button imports the public `main` branch. It requires a Git connection
+and creates a copy in your account. Choose unused names for the repository,
+Worker and D1 database. Check the D1 selector separately before deploying,
+especially if you already have a database named `vigia`. If the importer
+cannot fetch the repository, use `https://github.com/MatiasPC/vigia/tree/main`
+in the repository URL field. For a deployment without a Git connection,
+use Wrangler below.
+
 ## Deploy manually
 
 Use a Cloudflare account and Node 24.2+ (tested with 24.22.3).

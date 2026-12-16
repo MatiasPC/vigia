@@ -8,7 +8,7 @@ coding agent to investigate over MCP, review its fix and verify the
 deployed change before resolving the issue.
 
 [![CI](https://github.com/MatiasPC/vigia/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/MatiasPC/vigia/actions/workflows/ci.yml)
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/MatiasPC/vigia)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/MatiasPC/vigia/tree/main)
 
 ![Vigía collects app errors and makes issues available to coding agents over MCP.](docs/media/architecture.svg)
 
@@ -16,7 +16,7 @@ deployed change before resolving the issue.
 
 ### Set up the hub once
 
-1. Deploy Vigía to your Cloudflare account using the [Deploy to Cloudflare button](https://deploy.workers.cloudflare.com/?url=https://github.com/MatiasPC/vigia). For Wrangler, follow [manual installation](docs/installation.md).
+1. Deploy Vigía to your Cloudflare account using the [Deploy to Cloudflare button](https://deploy.workers.cloudflare.com/?url=https://github.com/MatiasPC/vigia/tree/main). For Wrangler, follow [manual installation](docs/installation.md).
 2. Configure a strong `AGENT_TOKEN` for agent administration. Generate one with `npm run gen-token` or `echo vga_$(openssl rand -hex 24)`. Store it in a password manager or secret store.
 3. Connect the deployed hub to your coding agent using the instructions in [installation](docs/installation.md). Use a read token (`vgr_`) for read-only access where possible. Admin access can change issue state and configuration.
 4. Check the hub's `/health` endpoint and confirm your agent can call `list_projects` over MCP.
