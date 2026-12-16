@@ -1,3 +1,4 @@
+import { eventFor } from "../examples/email/demo.mjs";
 import { signStandardWebhook } from "../src/lib/standard-webhooks";
 // The error flow's hub side: regressions alert, the claude-routine webhook format with its daily caps, triage
 // verdicts, and the triage token that can write nothing else.
@@ -50,6 +51,34 @@ const createRoutine = (extra: object = {}) => agent("/api/v1/webhooks", "POST", 
 
 beforeEach(resetDb);
 afterEach(() => vi.restoreAllMocks());
+
+describe("email example with a simulated routine", () => {
+  it("routes a checkout incident, noise and a later escalation to the isolated project", async () => {
+    const project = await projectRow("mail-demo");
+    await createRoutine({ project: project.slug });
+    const { f, calls } = receiver();
+    const simulatedInbox: string[] = [];
+    for (const scenario of ["failure", "noise", "critical", "critical"] as const) {
+      const now = new Date();
+      const alerts = await ingest(project, [eventFor(scenario)], now);
+      const result = await notify(env, alerts, { fetch: f, now, hubUrl: HUB });
+      if (!result.sent) continue;
+      const alert = JSON.parse(calls.at(-1)!.body.text).alerts[0];
+      const pending = await json(await agent("/api/v1/issues?project=mail-demo&triage=pending"));
+      expect(pending.issues).toMatchObject([{ id: alert.issue_id, severity: alert.severity }]);
+      // Stand in for the external model and mail connector. No outbound requests.
+      const verdict = pending.issues[0].component === "preview" ? "noise" : "real";
+      const response = await api(`/api/v1/issues/${alert.issue_id}/triage`, {
+        method: "POST", token: TRIAGE_TOKEN, body: { verdict, summary: "demo" },
+      });
+      expect(response.status).toBe(201);
+      if (verdict === "real") simulatedInbox.push(alert.issue_id);
+    }
+    expect(calls.map(c => JSON.parse(c.body.text).alerts[0].type)).toEqual(["issue.new", "issue.new", "issue.escalated"]);
+    expect(simulatedInbox).toHaveLength(2);
+    expect(simulatedInbox[1]).toBe(simulatedInbox[0]);
+  });
+});
 
 describe("issue.escalated", () => {
   it("signs a digest and respects routine quotas and existing filters", async () => {
