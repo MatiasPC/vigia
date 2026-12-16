@@ -9,22 +9,27 @@ import { normalizeEventName } from "../src/lib/names";
 import { hourBucket, minuteBucket, parseWindow } from "../src/lib/time";
 
 describe("redaction performance and limits", () => {
-  const timed = (fn: () => unknown) => {
-    const t = performance.now();
-    fn();
-    return performance.now() - t;
+  // A shared CI runner can deschedule a single sample. Keep the same time
+  // budgets and require a majority of independent runs to meet them.
+  const medianMs = (fn: () => unknown) => {
+    const samples = Array.from({ length: 5 }, () => {
+      const start = performance.now();
+      fn();
+      return performance.now() - start;
+    });
+    return samples.sort((a, b) => a - b)[2]!;
   };
 
-  it("redacts long text in linear time", () => {
+  it("redacts 100 KB inputs within the latency budget", () => {
     const base64ish = Array.from({ length: 100_000 }, (_, i) => "abcdefghijklmnopqrstuvwxyz0123456789+/="[(i * 7) % 39]).join("");
-    expect(timed(() => redactText("x".repeat(100_000)))).toBeLessThan(50);
-    expect(timed(() => redactText(base64ish))).toBeLessThan(50);
+    expect(medianMs(() => redactText("x".repeat(100_000)))).toBeLessThan(50);
+    expect(medianMs(() => redactText(base64ish))).toBeLessThan(50);
   });
 
   it("handles 100 KB of dates without recursion or slowness", () => {
     const dates = "2000-01-01 ".repeat(9_300);
     let out = "";
-    expect(timed(() => (out = redactText(dates)))).toBeLessThan(50);
+    expect(medianMs(() => (out = redactText(dates)))).toBeLessThan(50);
     expect(out).toBe(dates);
     expect(redactText("2026-10-20 5491155551234")).toBe("2026-10-20 [num]");
   });
@@ -32,7 +37,7 @@ describe("redaction performance and limits", () => {
   it("bounds metadata work and value size", () => {
     const big = "2000-01-01 ".repeat(18_000);
     let m: Record<string, unknown> = {};
-    expect(timed(() => (m = cleanMetadata({ blob: big, nested: { deep: "x@y ".repeat(40_000) }, arr: Array.from({ length: 50_000 }, () => "1") })))).toBeLessThan(100);
+    expect(medianMs(() => (m = cleanMetadata({ blob: big, nested: { deep: "x@y ".repeat(40_000) }, arr: Array.from({ length: 50_000 }, () => "1") })))).toBeLessThan(100);
     expect((m.blob as string).length).toBeLessThanOrEqual(MAX_VALUE_CHARS);
   });
 
